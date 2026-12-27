@@ -1,0 +1,8 @@
+# Cấu hình Cargo cục bộ cho Vocalis (ADR-11)
+# Không cần chỉnh biến môi trường hệ thống Windows.
+
+[env]
+LIBCLANG_PATH = { value = "C:\\Program Files\\LLVM\\bin", force = false }
+# Build whisper.cpp chuẩn AVX2 phân phối được, không khóa vào CPU máy build.
+GGML_NATIVE = { value = "OFF", force = false }
+GGML_AVX2 = { value = "ON", force = false }

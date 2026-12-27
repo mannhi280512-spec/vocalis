@@ -1,0 +1,11 @@
+# Build artifacts & dependencies
+/target
+/third_party/vosk/
+/third_party/.cache/
+/models/
+
+# Config backups generated on corruption
+*.broken-*.toml
+
+# Locally recorded audio fixtures (may contain user voice)
+/tests/fixtures/*.local.wav

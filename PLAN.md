@@ -1,0 +1,281 @@
+# Kế hoạch triển khai Vocalis (`PLAN.md`)
+
+> **Trạng thái hiện tại:** Đã hoàn tất **Phase 0** tại `C:\dev\vocalis` (toàn bộ 4 cổng kiểm tra xanh, đủ bằng chứng AC). Sẵn sàng bước sang **Phase 1**.
+> **Chú giải:** `[ ]` chưa làm · `[x]` đã xong (chỉ đánh dấu khi có kết quả/bằng chứng).
+
+## Quy trình bắt buộc cuối mỗi Phase
+
+```powershell
+cargo fmt --all -- --check
+cargo check --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+1. Cả 4 lệnh trên phải xanh.
+2. Đối chiếu từng mục **Acceptance Criteria (AC)** của Phase và điền trường **Bằng chứng:** ngay tại file này.
+3. Chạy các bài kiểm thử thủ công tương ứng trong [MANUAL_TESTS.md](file:///C:/dev/vocalis/docs/MANUAL_TESTS.md).
+4. `git commit` với message `phase-N: <tóm tắt>`.
+5. Báo cáo cho người dùng: phần đã xong, phần cần test thủ công, rủi ro còn tồn tại.
+
+---
+
+## Tài liệu thiết kế ban đầu
+
+- [x] Tạo `ARCHITECTURE.md`
+- [x] Tạo `PLAN.md`
+- [x] Tạo `docs/MANUAL_TESTS.md`
+- [x] `ARCHITECTURE.md` + `PLAN.md` đã được người dùng xác nhận (2026-12-27; chốt ADR-09..13, phương án Grid 4 lệnh + nhích, `--record-fixture`, thư mục `C:\dev\vocalis`)
+
+---
+
+## Phase -1 — Tiền đề môi trường (Người dùng tự cài đặt)
+
+> **Kết quả khảo sát máy ngày 2026-12-27:** Windows 10 Pro, Intel Core i3-10105 (4 lõi/8 luồng, AVX2), RAM 15.4 GB, ổ C trống ~132 GB. Đã có `git 2.56.1` và `winget 1.30`. Chưa có Rust, MSVC Build Tools, CMake, LLVM, Inno Setup 6, giọng TTS tiếng Việt.
+
+- [x] Cài Rust toolchain (`rustc 1.101.0`, `cargo 1.101.0`, `stable-x86_64-pc-windows-msvc`)
+- [x] Cài MSVC Build Tools 2022 (`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`)
+- [x] Cài CMake (`4.5.2`)
+- [x] Cài LLVM (`C:\Program Files\LLVM\bin\libclang.dll` tồn tại)
+- [ ] *(Khuyến nghị)* Cài giọng TTS tiếng Việt `"Microsoft An"`: Settings → Time & Language → Language → Add Vietnamese → tick Text-to-speech / Speech.
+- [ ] *(Chỉ cần ở Phase 5)* Cài Inno Setup 6:
+  ```powershell
+  winget install --id JRSoftware.InnoSetup -e
+  ```
+- [x] Kiểm tra sau cài đặt: `rustc 1.101.0`, `cargo 1.101.0`, `cmake 4.5.2`, MSVC 2022 Build Tools, `libclang.dll` = True.
+
+---
+
+## Phase 0 — Khởi tạo & Spike kiểm chứng
+
+### Công việc
+- [x] Ghim phiên bản Rust stable cụ thể vào `rust-toolchain.toml` (`1.101.0`, edition 2024, MSRV `1.95`).
+- [x] Tạo workspace skeleton (`Cargo.toml` với `[workspace]`, `[workspace.dependencies]`, `[workspace.lints]`, profile dev/release) và đủ các crate rỗng theo `ARCHITECTURE.md` mục 3.
+- [x] Đặt `#![forbid(unsafe_code)]` cho `core-common`, `core-nlu` và `#![deny(unsafe_op_in_unsafe_fn)]` cho các crate còn lại.
+- [x] Tạo `.cargo/config.toml` đặt `LIBCLANG_PATH` cục bộ trong `[env]` và đường dẫn link khi cần.
+- [x] Viết `scripts/fetch-deps.ps1`: tải `vosk-win64-0.3.45.zip` vào `third_party/vosk/` và tải `vosk-model-small-vn-0.4`, `vosk-model-small-en-us-0.15` vào thư mục model dev; tính SHA-256 lần đầu và ghim vào `assets/models.manifest.toml`.
+- [x] Kiểm tra nội dung zip `vosk-win64-0.3.45.zip`: đã xác nhận 4 DLL runtime (`libvosk.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`), `libvosk.lib`, `vosk_api.h` (kiểm chứng tương thích MSVC linker ngay khi cài xong toolchain).
+- [x] Cấu hình `app/build.rs` thêm `cargo:rustc-link-search` tới `third_party/vosk` và copy DLL runtime cạnh exe ở bước build/test.
+- [x] Kiểm tra từ vựng `vosk-model-small-vn-0.4` (131/134 từ có sẵn; OOV: `vocalis`, `za`, `zalo`) và `vosk-model-small-en-us-0.15` (77/79 từ có sẵn; OOV: `backspace`, `vocalis`) qua `vosk_model_find_word`; đã cập nhật từ đồng nghĩa trong `ARCHITECTURE.md`.
+- [x] Chuẩn bị WAV mẫu tiếng Việt cho Spike 1 & 2 bằng cờ thu âm thật `vocalis.exe --record-fixture tests/fixtures/vi_cmd.local.wav --seconds 3` (ADR-10; 47,680 mẫu = 2.98 s @ 16 kHz mono i16).
+- [x] **Spike 1:** Kiểm chứng Vosk runtime grammar:
+  - `vosk-model-small-en-us-0.15`: khớp grammar (`"mouse grid"` → `"mouse grid"`, `mean_conf=1.000`, `35 ms`); ngoài grammar → `"[unk]"` (`34 ms`).
+  - `vosk-model-small-vn-0.4`: nạp grammar `235–474 ms`, ràng buộc từ vựng hoạt động (`["xin chào", "[unk]"]` nhận `"xin chào"`; ngoài grammar không khớp cụm lệnh nào và `mean_conf` giảm còn `0.598` — đã ghi lưu ý thiết kế vào `ARCHITECTURE.md` mục 9.1).
+- [x] **Spike 2:** Build `whisper-rs v0.16.0` (`whisper.cpp 1.8.3`, `AVX2=true`, `GGML_NATIVE=OFF`) và giải mã WAV tiếng Việt thật (`vi_cmd.local.wav`):
+  - `ggml-base-q5_1.bin`: `2.14 s` (4 thread), tiếng Việt có dấu chuẩn NFC (`Is valid NFC: true`).
+  - `ggml-small-q5_1.bin`: `"Xin chào hụt sẹn, xin chào hụt sẹn."`, `7.47 s` (debug build, 4 thread), tiếng Việt có dấu chuẩn NFC (`Is valid NFC: true`); đã ghim SHA-256 vào `assets/models.manifest.toml`.
+- [x] **Spike 3:** Đã xác minh `earshot v2.0.0` (`SAMPLE_RATE=16000`, `FRAME_SIZE=256` = 16 ms): im lặng 0/20 khung (`max_prob=0.2191`), WAV EN 43/94 khung (`max_prob=0.9714`), WAV VN thật 152/186 khung (`max_prob=0.9783`).
+- [x] Cập nhật `ARCHITECTURE.md` theo kết quả thực tế từ Spike 1–3 (`earshot` 16 ms, `whisper-rs 0.16.0`, `libvosk.lib` link trực tiếp, `.cargo/config.toml` `GGML_NATIVE=OFF`/`GGML_AVX2=ON`, hành vi grammar `vosk-model-small-vn-0.4`).
+- [x] Chạy 4 lệnh kiểm tra + commit `phase-0: ...`.
+
+### Acceptance Criteria Phase 0
+- [x] `cargo build --workspace` thành công trên máy sạch sau khi chạy `fetch-deps.ps1`.
+  - Bằng chứng: `cargo build --workspace --all-targets` xanh với `rustc 1.101.0`, `vosk v0.3.1` (`libvosk.lib` MSVC link OK + tự copy 4 DLL), `whisper-rs v0.16.0` (`whisper.cpp 1.8.3`, AVX2), `earshot v2.0.0`, `cpal v0.18.2`.
+- [x] Spike 1 in đúng cụm lệnh trong grammar; nói cụm ngoài grammar ra `[unk]`/rỗng.
+  - Bằng chứng: EN (`vosk-model-small-en-us-0.15`): khớp `"mouse grid"` (`conf=1.000`, `35 ms`), ngoài grammar ra `"[unk]"` (`34 ms`). VN (`vosk-model-small-vn-0.4`, `vi_cmd.local.wav`): `["xin chào", "[unk]"]` nhận `"xin chào"`; `["[unk]"]` ra `"[unk]"`; grammar không khớp không sinh cụm lệnh hợp lệ (`conf=0.598` < ngưỡng, chỉ dùng từ trong grammar).
+- [x] Spike 2 in văn bản tiếng Việt có dấu đúng chuẩn NFC.
+  - Bằng chứng: `spike_whisper` (`whisper-rs v0.16.0` / `whisper.cpp 1.8.3`, AVX2) trên `vi_cmd.local.wav` (`vi`): cả `ggml-base-q5_1.bin` (`2.14 s`) và `ggml-small-q5_1.bin` (`"Xin chào hụt sẹn, xin chào hụt sẹn."`, `7.47 s` bản debug) đều xuất tiếng Việt có dấu với `Is valid NFC: true`.
+- [x] `ARCHITECTURE.md` + `PLAN.md` đã được người dùng xác nhận.
+  - Bằng chứng: Người dùng xác nhận trực tiếp ngày 2026-12-27 (chốt 4 quyết định & duyệt ADR-09..13).
+
+---
+
+## Phase 1 — Core Audio + VAD + STT
+
+### Công việc
+- [ ] `core-common`: hoàn thiện `mode.rs`, `events.rs`, `paths.rs`, `error.rs`, phần cơ bản của `config.rs`.
+- [ ] `core-audio/device.rs`: liệt kê thiết bị thu âm (tên thân thiện, id ổn định), truy vấn thiết bị mặc định.
+- [ ] `core-audio/capture.rs`: mở stream `cpal` (WASAPI shared) theo id hoặc default; callback realtime đẩy `f32` vào `rtrb` (không alloc/lock/log, đếm `dropped_frames`).
+- [ ] `core-audio/resample.rs`: downmix về mono và resample bằng `rubato` → 16 kHz mono `i16` (xử lý 48k stereo, 44.1k, v.v.).
+- [ ] `core-audio/vad/energy.rs`: energy gate (RMS + noise floor thích nghi EMA).
+- [ ] `core-audio/vad/earshot.rs` (+ `vad/mod.rs` ánh xạ `vad_sensitivity` 0..100, feature `silero` stub/optional tắt mặc định).
+- [ ] `core-audio/segmenter.rs`: pre-roll 300 ms, hangover 500/800 ms, min 250 ms (400 ms cho dictation), max 15 s + unit test.
+- [ ] `core-audio/supervisor.rs`:
+  - [ ] Backoff mũ 250 ms → 4 s, ưu tiên `device_id`, tùy chọn `fallback_to_default`.
+  - [ ] `IMMNotificationClient` qua `#[implement]` (hoặc polling 3 s khi lỗi làm fallback).
+  - [ ] Phát hiện stream "câm" (`10 s` liên tục `RMS == 0.0`).
+  - [ ] Phát hiện Windows Privacy chặn micro + báo mở `ms-settings:privacy-microphone`.
+  - [ ] Beep lỗi một lần mỗi lần fault (không spam).
+- [ ] `core-stt/traits.rs`: trait `CommandRecognizer`, `DictationEngine`, `SttEngine`.
+- [ ] `core-stt/vosk_cmd.rs`: backend Vosk (`vi` + `en`), `set_words(true)`, `mean_conf`, tạo lại recognizer khi đổi grammar (không reload model), chỉ feed khi VAD active.
+- [ ] `core-stt/whisper_dict.rs`: backend `whisper-rs`, lazy-load, idle unload sau `whisper_idle_unload_minutes`, kiểm tra AVX2 runtime, chuẩn hóa NFC đầu ra.
+- [ ] `core-stt/arbitration.rs`: chọn kết quả `vi`/`en` theo khớp toàn câu → `mean_conf` → `ui_language` + unit test.
+- [ ] `core-stt/hallucination.rs`: lọc `no_speech_prob > 0.6`, `avg_logprob < -1.0`, blacklist `hallucinations.toml`, n-gram lặp `> 3`, đoạn `< 400 ms` + unit test.
+- [ ] `core-stt/models.rs` + `core-stt/bench.rs`: model registry + micro-benchmark 5 s đo RTF (`> 0.6` → gợi ý `base`).
+- [ ] `core-nlu/normalize.rs`: lowercase, NFC, gộp khoảng trắng, bỏ dấu câu (giữ dấu thanh tiếng Việt) + unit test.
+- [ ] `core-nlu/numbers_vi.rs` & `core-nlu/numbers_en.rs`: parse số vi/en (đủ ≥ 40 case: `"ba mươi hai"`, `"hai mươi mốt"`, `"một trăm lẻ năm"`, `"năm"`, `"lăm"`, …).
+- [ ] `app`: chế độ CLI `vocalis.exe --listen-debug` in log sự kiện VAD và kết quả STT/timestamp; cờ `--record-fixture <file>` (ADR-10, chỉ ghi khi gọi rõ cờ).
+- [ ] `scripts/gen-fixtures.ps1`: sinh WAV fixture (`en` bằng TTS Windows, `vi` bằng `"Microsoft An"` nếu có); viết test tích hợp `#[ignore]` kèm hướng dẫn chạy `cargo test -- --ignored`.
+- [ ] Chạy 4 lệnh kiểm tra + kiểm thử thủ công MT-P1-* + commit `phase-1: ...`.
+
+### Acceptance Criteria Phase 1
+- [ ] Callback audio không alloc (kiểm tra bằng review + test allocator đếm trong debug build hoặc lập luận ghi rõ trong code).
+  - Bằng chứng:
+- [ ] Im lặng 60 giây ở chế độ Sleeping: CPU trung bình **< 1%** (`Get-Counter '\Process(vocalis)\% Processor Time'`), RSS **< 120 MB**.
+  - Bằng chứng:
+- [ ] Wake word từ fixture được phát hiện; độ trễ từ hết tiếng nói đến sự kiện Final của Vosk **< 400 ms** (log timestamp).
+  - Bằng chứng:
+- [ ] Rút micro USB trong lúc chạy → không crash, log cảnh báo, cắm lại → tự nghe lại trong **<= 5 s**.
+  - Bằng chứng:
+- [ ] Whisper giải mã fixture tiếng Việt 5 s: kết quả NFC, có dấu; RTF với `small-q5_1` được log ra.
+  - Bằng chứng:
+- [ ] Đoạn im lặng/tiếng ồn không bao giờ sinh text dictation (test với fixture noise).
+  - Bằng chứng:
+- [ ] Unit test parse số vi/en ≥ 40 case, đều pass.
+  - Bằng chứng:
+
+---
+
+## Phase 2 — Input, Router & Macro TOML
+
+### Công việc
+- [ ] `core-input/traits.rs` & `core-input/action.rs`: hoàn thiện trait backend và `Action` enum.
+- [ ] `core-input/win/sendinput.rs`: chuột (`ABSOLUTE | VIRTUALDESK` đa màn hình tọa độ âm, click L/R/M, double, giữ/thả, kéo thả, cuộn dọc/ngang); kiểm tra giá trị trả về `SendInput` (`0` → `GetLastError`).
+- [ ] `core-input/win/keys.rs`: VK + `MapVirtualKeyExW` scancode, `KEYEVENTF_SCANCODE`, **`ModifierGuard` RAII** nhả ngược khi `Drop`.
+- [ ] `core-input/win/unicode_text.rs`: chuẩn hóa NFC, gửi theo lô `<= 64` ký tự nghỉ `5–10 ms`, surrogate pair, `\n` → `VK_RETURN`, `\t` → `VK_TAB`.
+- [ ] `core-input/win/clipboard.rs`: retry `10 × 20 ms`, lưu/khôi phục `CF_UNICODETEXT`, `ExcludeClipboardContentFromMonitorProcessing`, delay cấu hình.
+- [ ] `core-input/win/ime_detect.rs`: phát hiện `UniKeyNT.exe`, `EVKey64.exe`, `EVKey32.exe`, `OpenKey.exe`, `OpenKey64.exe` + chiến lược `auto | unicode | clipboard` + `per_app`.
+- [ ] `core-input/win/uipi.rs`: kiểm tra `TokenIntegrityLevel` so sánh foreground, phát hiện Secure Desktop (`OpenInputDesktop` / tên desktop ≠ `"Default"`).
+- [ ] `core-input/win/launch.rs`: `ShellExecuteW` an toàn (chỉ target khai báo, `shell:AppsFolder\<AUMID>`, không ghép shell từ text nhận dạng).
+- [ ] `core-input/executor.rs`: tuần tự hóa mọi hành động, dừng giữa lô khi foreground đổi, hoàn tác dictation bằng Backspace theo số UTF-16 unit (chỉ khi foreground không đổi), lệnh `"nhả phím"`.
+- [ ] `core-nlu/slots.rs` & `core-nlu/grammar.rs`: mở rộng `{n}` theo `[min, max]`, sinh grammar theo từng chế độ + `"[unk]"`, snapshot test `insta` trên `commands.default.toml`.
+- [ ] `core-nlu/matcher.rs`: exact → alias → fuzzy (`strsim::normalized_levenshtein >= fuzzy_threshold`); cấm fuzzy với `dangerous = true` (ADR-12); `min_confidence` per-command.
+- [ ] `core-nlu/dictation_post.rs`: lệnh dấu câu vi/en, viết hoa đầu câu, khoảng trắng thông minh, `"xóa câu vừa rồi"`/`"scratch that"` + unit test.
+- [ ] `assets/commands.default.toml`, `assets/settings.default.toml`, `assets/hallucinations.default.toml`.
+- [ ] Config loader + validator (id trùng, phrase trùng cùng mode, slot thiếu, combo sai, OOV Vosk) + merge user/default + backup `*.broken-<timestamp>.toml` + hot-reload `notify` (debounce 300 ms).
+- [ ] `app/state_machine.rs` & `app/router.rs`: state machine đầy đủ (kể cả `Paused`, `Confirm` 5 s, `command_idle_timeout_sec`, `confirm_all_commands`, lệnh khẩn cấp, lặp lại N lần, hoàn tác gõ).
+- [ ] `ui-overlay/feedback/beep.rs`: sinh sine WAV trong RAM → `PlaySoundW(SND_MEMORY | SND_ASYNC)` + cờ `feedback_playing` (+ 150 ms đuôi).
+- [ ] Chạy 4 lệnh kiểm tra + kiểm thử thủ công MT-P2-* + commit `phase-2: ...`.
+
+### Acceptance Criteria Phase 2
+- [ ] Nói `"mở notepad"` → Notepad mở; `"bắt đầu gõ"` → đọc `"Xin chào các bạn, hôm nay trời đẹp chấm"` → Notepad hiển thị đúng `Xin chào các bạn, hôm nay trời đẹp.` (cả khi **Unikey/EVKey đang bật**).
+  - Bằng chứng:
+- [ ] Gõ tiếng Việt đúng trong: Notepad, Word, Chrome/Edge, VS Code, Windows Terminal (fallback clipboard nếu cần theo `per_app`).
+  - Bằng chứng:
+- [ ] Macro người dùng thêm vào `commands.toml` có hiệu lực trong **<= 1 s** không cần khởi động lại; file lỗi cú pháp → giữ cấu hình cũ + báo lỗi có dòng/cột.
+  - Bằng chứng:
+- [ ] Phrase chứa từ ngoài từ vựng Vosk → cảnh báo rõ từ nào trong log/Settings.
+  - Bằng chứng:
+- [ ] Lệnh nguy hiểm (`dangerous = true`) yêu cầu `"đồng ý"`; im lặng 5 s → hủy.
+  - Bằng chứng:
+- [ ] Modifier không bao giờ bị "kẹt": test giả lập lỗi giữa tổ hợp phím → executor luôn nhả phím (guard `Drop`).
+  - Bằng chứng:
+- [ ] Snapshot test (`insta`) cho grammar sinh ra từ `commands.default.toml`.
+  - Bằng chứng:
+
+---
+
+## Phase 3 — Win32 Mouse Grid Overlay + Status Bar
+
+### Công việc
+- [ ] `assets/app.manifest`: `PerMonitorV2` DPI, `asInvoker` (cùng lời gọi `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`).
+- [ ] `ui-overlay/raii.rs`: `OwnedHwnd`, `ReleaseDcGuard`, `OwnedGdiObj`, `ClipboardGuard`, `ComGuard`.
+- [ ] `ui-overlay/dpi.rs` & `ui-overlay/monitors.rs`: `EnumDisplayMonitors`, `GetMonitorInfoW`, hỗ trợ tọa độ âm và đa DPI.
+- [ ] `ui-overlay/ui_thread.rs`: UI thread + message-only window + `WNDPROC` có `catch_unwind` + giải phóng `GWLP_USERDATA` ở `WM_NCDESTROY` + xử lý `WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_POWERBROADCAST`, `WTSRegisterSessionNotification`.
+- [ ] `ui-overlay/grid/model.rs`: thuần, unit test đầy đủ — đệ quy 3×3 kiểu bàn phím điện thoại (ADR-13), lệnh tinh chỉnh nhanh `"nhích trái/phải/lên/xuống"` (mặc định 8 px), stack `back`, dense `N×M`, `mark`/`drag`, `min_cell_px`.
+- [ ] `ui-overlay/grid/render.rs`: layered/transparent/topmost/toolwindow/noactivate, color key + alpha, GDI double-buffer, nhãn tương phản cao, theo High Contrast hệ thống, `MA_NOACTIVATE`, `SW_SHOWNOACTIVATE`, hiển thị tâm ô & di chuyển con trỏ thật.
+- [ ] `ui-overlay/status_bar.rs`: pill click-through, biểu tượng + chữ + màu, VI/EN, partial Vosk, lệnh cuối mờ sau 3 s, đổi vị trí bằng giọng nói.
+- [ ] `ui-overlay/feedback/tts.rs`: WinRT `SpeechSynthesizer` + `MediaPlayer`, fallback SAPI `ISpVoice`, fallback beep nếu thiếu giọng `vi-VN`.
+- [ ] Tích hợp vào `app` (lệnh `"lưới chuột"`, `"màn hình {n}"`, `"kéo"`, `"thả"`, `"di chuyển thanh trạng thái..."`, cờ `--selftest` / `--exit-after <sec>`).
+- [ ] Chạy 4 lệnh kiểm tra + kiểm thử thủ công MT-P3-* + commit `phase-3: ...`.
+
+### Acceptance Criteria Phase 3
+- [ ] Chạm tới **bất kỳ điểm** nào trên màn hình 1920×1080 với <= 4 lệnh số (đệ quy 3×3) + lệnh tinh chỉnh nhanh `"nhích trái/phải/lên/xuống"` (ADR-13) và sai số <= 10 px.
+  - Bằng chứng:
+- [ ] Đúng trên 2 màn hình khác DPI (100% + 150%) và màn hình đặt bên trái (tọa độ âm).
+  - Bằng chứng:
+- [ ] Grid/status bar **không** cướp focus: đang gõ trong Notepad, mở grid rồi hủy, focus vẫn ở Notepad.
+  - Bằng chứng:
+- [ ] Kéo thả file từ một cửa sổ Explorer sang cửa sổ khác bằng `"kéo"` + `"thả"` thành công.
+  - Bằng chứng:
+- [ ] Từ lúc lệnh `"lưới chuột"` được nhận dạng đến lúc grid hiện **< 50 ms** (log).
+  - Bằng chứng:
+- [ ] Không rò rỉ GDI object: mở/đóng grid 200 lần, GDI count (Task Manager / `GetGuiResources`) không tăng.
+  - Bằng chứng:
+- [ ] Hiển thị đúng khi Windows bật **High Contrast** (`follow_system_high_contrast = true`).
+  - Bằng chứng:
+
+---
+
+## Phase 4 — System Tray + Settings UI
+
+### Công việc
+- [ ] `assets/icons/`: bộ icon `.ico` cho các trạng thái (`sleep`, `listen`, `command`, `dictation`, `paused`, `mic_error`, `app.ico`).
+- [ ] `ui-overlay/tray.rs`: `Shell_NotifyIconW`, đổi icon/tooltip theo chế độ, menu đầy đủ, xử lý `TaskbarCreated` khi Explorer restart.
+- [ ] `app/single_instance.rs`: named mutex; lần chạy thứ 2 gửi IPC `OpenSettings` rồi thoát.
+- [ ] `app/autostart.rs`: quản lý registry `HKCU\...\Run` khi người dùng bật.
+- [ ] `app/ipc_server.rs` & `core-common/ipc.rs`: named pipe `\\.\pipe\vocalis-<user-sid>` (ACL chỉ user hiện tại), JSON lines (`GetStatus`, `ListDevices`, `SetDevice`, `MicLevel` 10 Hz, `StartLearnPhrase`/`LearnResult`, `TestCommand`, `ReloadConfig`, `RunBenchmark`, `OpenSettings`).
+- [ ] `ui-settings`: khung `eframe`/`egui` (`glow`, `AccessKit`), font Segoe UI (+ fallback Noto Sans), `theme.rs` (High Contrast mặc định + Dark/Light, phóng chữ 100–250%, control `>= 44×44 px`), `ipc_client.rs`.
+- [ ] `ui-settings/pages/general.rs`: wake words, timeout ngủ, khởi động cùng Windows, hotkey tạm dừng cho người chăm sóc.
+- [ ] `ui-settings/pages/audio.rs`: chọn micro, thanh mức âm lượng realtime 10 Hz, slider độ nhạy VAD + nút "Hiệu chỉnh tự động" 3 s, hangover.
+- [ ] `ui-settings/pages/language.rs` & `models.rs` + `downloader.rs`: bật/tắt `vi`/`en`, ngôn ngữ dictation, chọn tier Whisper, tải model (`ureq` + `sha2`, HTTP Range resume, chỉ URL manifest), nhập file offline, benchmark RTF.
+- [ ] `ui-settings/pages/commands.rs`: bảng tìm kiếm/lọc, form thêm/sửa/xóa macro, kiểm tra từ vựng OOV, **"Học cách tôi nói"** (3 lần nói free-form), import/export, khôi phục mặc định.
+- [ ] `ui-settings/pages/accessibility.rs` & `about.rs`: màu overlay/grid, cỡ nhãn, beep/TTS/giọng/âm lượng, High Contrast hệ thống, ngưỡng confidence, thông tin phiên bản & license.
+- [ ] Lệnh giọng nói điều khiển Settings khi foreground (`"trang tiếp"`, `"trang âm thanh"`, `"lưu"`, `"đóng"`).
+- [ ] Kiểm tra `cargo tree -p vocalis` không có crate HTTP nào.
+- [ ] Chạy 4 lệnh kiểm tra + kiểm thử thủ công MT-P4-* + commit `phase-4: ...`.
+
+### Acceptance Criteria Phase 4
+- [ ] Toàn bộ luồng "đổi micro → chỉnh VAD → thêm macro mới 'mở máy tính' → dùng ngay" làm được **chỉ bằng giọng nói** (kết hợp grid).
+  - Bằng chứng:
+- [ ] Đóng Settings: RSS của tiến trình chính không đổi; mở lại Settings **< 1.5 s**.
+  - Bằng chứng:
+- [ ] Narrator đọc được tên các control trong Settings (AccessKit).
+  - Bằng chứng:
+- [ ] Explorer restart → tray icon xuất hiện lại.
+  - Bằng chứng:
+- [ ] Chạy `vocalis.exe` lần 2 → mở Settings của instance đang chạy, không tạo instance mới.
+  - Bằng chứng:
+- [ ] Tất cả chữ tiếng Việt trong Settings hiển thị đủ dấu ở mọi cỡ chữ.
+  - Bằng chứng:
+
+---
+
+## Phase 5 — Đóng gói & Tối ưu hiệu năng
+
+### Công việc
+- [ ] Tối ưu profile release (`lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = true`, `debug = "line-tables-only"`, `panic = "unwind"`).
+- [ ] Rà soát & loại bỏ allocation trong vòng lặp nóng; tái dùng buffer; kiểm chứng unload Whisper khi idle; bật tùy chọn EcoQoS khi `Sleeping` lâu.
+- [ ] Panic hook + `watchdog` khởi động lại pipeline lỗi + thông báo TTS.
+- [ ] `installer/vocalis.iss` + `scripts/package.ps1`: đóng gói Inno Setup (per-machine / per-user, DLL Vosk + 2 model Vosk small, biến thể Full Offline kèm `ggml-small-q5_1`, uninstaller hỏi xóa config/model).
+- [ ] Biến thể manifest `uiAccess="true"` + tài liệu ký số `docs/UIACCESS.md` (không tự ký chứng chỉ giả).
+- [ ] `scripts/bench.ps1` → sinh báo cáo `docs/PERF_REPORT.md`.
+- [ ] `README.md` song ngữ (cài đặt, lệnh, thêm macro, khắc phục sự cố Privacy / Unikey / UIPI).
+- [ ] `THIRD_PARTY_LICENSES.md` + chạy `cargo deny check` (licenses + advisories).
+- [ ] Kiểm thử cài đặt offline trên VM Windows 10 22H2 và Windows 11 sạch.
+- [ ] Kiểm thử chạy liên tục 8 giờ (MT-P5-*).
+- [ ] Chạy 4 lệnh kiểm tra + commit `phase-5: ...`.
+
+### Acceptance Criteria Phase 5
+- [ ] `scripts/bench.ps1` sinh `docs/PERF_REPORT.md` đạt các chỉ tiêu (CPU Sleeping `< 1%`, Command `< 8%`, RSS Sleeping/Command `< 120 MB`, Dictation `small-q5_1` `< 500 MB`, độ trễ lệnh p50 `< 350 ms` / p95 `< 600 ms`, dictation `small < 2.5 s` / `base < 1.0 s`, khởi động lạnh `< 2 s`, installer `< 120 MB`, chạy 8 giờ RAM tăng `< 10%`, không rò handle/GDI).
+  - Bằng chứng:
+- [ ] Cài đặt trên Windows 10 22H2 và Windows 11 sạch (VM) không cần Internet → chế độ lệnh + grid chạy ngay.
+  - Bằng chứng:
+- [ ] `cargo deny check` (licenses + advisories) pass.
+  - Bằng chứng:
+
+---
+
+## Definition of Done (Toàn dự án)
+
+- [ ] Tất cả AC Phase 0–5 được đánh dấu `[x]` kèm bằng chứng (log, số đo, ảnh chụp overlay nếu có).
+- [ ] `cargo fmt`, `clippy -D warnings`, `test` xanh trên toàn workspace.
+- [ ] `ARCHITECTURE.md` phản ánh đúng code cuối cùng.
+- [ ] Luồng hoàn chỉnh không chạm chuột/bàn phím: cài offline → `"máy tính ơi"` → mở ứng dụng → dùng lưới chuột click → đọc chính tả tiếng Việt có dấu → thêm macro mới → `"đi ngủ"`.
+- [ ] Code nền tảng Windows tách biệt sau trait; `core-common` và `core-nlu` không có `cfg(windows)` (và build được cho target Linux nếu có).
+
+---
+
+## Bảng rủi ro & giảm thiểu
+
+| Rủi ro | Mức độ | Giảm thiểu |
+|---|---|---|
+| Từ vựng `vosk-model-small-vn-0.4` thiếu từ lệnh built-in | Cao | Kiểm tra `words.txt`/grammar ở Phase 0; thay từ đồng nghĩa và ghi lý do; hỗ trợ "Học cách tôi nói" |
+| Build `whisper-rs` lỗi CMake/LLVM/AVX2 | Cao | Spike 2 ở Phase 0; đặt `LIBCLANG_PATH` cục bộ trong `.cargo/config.toml`; tắt `GGML_NATIVE` |
+| Link `libvosk.dll` (MinGW) từ toolchain MSVC | Trung bình | Kiểm tra zip ở Phase 0; tạo `.lib` từ `.def` bằng `lib.exe`; copy đầy đủ DLL runtime |
+| Xung đột Unikey/EVKey làm vỡ dấu tiếng Việt | Cao | `ime_detect.rs` phát hiện & cảnh báo; tự chọn clipboard fallback khi `auto`; cấu hình `per_app` |
+| Whisper hallucination trên tiếng Việt | Trung bình | VAD `>= 400 ms`, `no_context`, `no_speech_prob`/`avg_logprob`, blacklist `hallucinations.toml`, lọc lặp n-gram |
+| Thiếu giọng TTS `vi-VN` trên Windows | Trung bình | Tự fallback beep, hướng dẫn cài `"Microsoft An"` trong Settings; ADR-10 cho fixture test |
+| Sai số Mouse Grid 4 bước vượt 10 px (`±11.85 px`) | Đã giải quyết | Chốt ADR-13: giữ 4 lệnh số + lệnh tinh chỉnh nhanh `"nhích trái/phải/lên/xuống"` (`nudge_step_px = 8`) |
+| Cửa sổ elevated (UIPI) / Secure Desktop | Trung bình | Phát hiện `TokenIntegrityLevel` và `OpenInputDesktop`, thông báo rõ thay vì im lặng thất bại; tài liệu hóa `uiAccess` |
+| Khác biệt phần cứng máy dev (i3-10105, 15.4 GB RAM) so với máy chuẩn (i5-8xxx, 8 GB RAM) | Thấp | Ghi rõ cấu hình máy đo trong `docs/PERF_REPORT.md` và ưu tiên tối ưu theo ngưỡng chặt |
