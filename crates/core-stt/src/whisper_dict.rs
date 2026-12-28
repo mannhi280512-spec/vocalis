@@ -49,10 +49,13 @@ impl WhisperDictationEngine {
         }
     }
 
-    /// Kiểm tra CPU có tập lệnh AVX2 hay không trước khi gọi `whisper.cpp`.
+    /// Kiểm tra CPU có tập lệnh AVX2/FMA/F16C hay không trước khi gọi `whisper.cpp`.
     pub fn check_cpu_support() -> Result<(), SttError> {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if !std::is_x86_feature_detected!("avx2") {
+        if !(std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("fma")
+            && std::is_x86_feature_detected!("f16c"))
+        {
             return Err(SttError::CpuMissingAvx2);
         }
         Ok(())
@@ -172,6 +175,7 @@ impl DictationEngine for WhisperDictationEngine {
         params.set_no_context(true);
         params.set_single_segment(audio_ms <= 15_000);
         params.set_temperature(0.0);
+        params.set_temperature_inc(0.0);
         params.set_suppress_blank(true);
         params.set_suppress_nst(true);
         params.set_print_special(false);

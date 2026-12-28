@@ -18,9 +18,16 @@ fn main() {
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", vosk_dir.display());
+    println!("cargo:rerun-if-env-changed=VOCALIS_UIACCESS");
 
-    // Nhúng Windows manifest (PerMonitorV2 + asInvoker) vào binary khi build bằng MSVC.
-    let manifest_path = workspace_root.join("assets").join("app.manifest");
+    // Nhúng Windows manifest (PerMonitorV2 + asInvoker hoặc uiAccess="true" khi VOCALIS_UIACCESS=1).
+    let use_uiaccess = env::var("VOCALIS_UIACCESS").as_deref() == Ok("1");
+    let manifest_name = if use_uiaccess {
+        "app.uiaccess.manifest"
+    } else {
+        "app.manifest"
+    };
+    let manifest_path = workspace_root.join("assets").join(manifest_name);
     println!("cargo:rerun-if-changed={}", manifest_path.display());
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")

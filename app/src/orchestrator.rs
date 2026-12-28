@@ -40,6 +40,7 @@ use crate::config_mgr::{
     ConfigBundle, load_initial_or_recover, start_config_watcher, try_load_bundle,
 };
 use crate::ipc_server::{IpcBroadcaster, IpcEnvelope, start_ipc_server};
+use crate::power;
 use crate::state_machine::{ModeStateMachine, SmEffect};
 
 enum CmdSttMsg {
@@ -237,12 +238,14 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
         cmd_recs.push(rec);
     }
 
+    let ui_cmd_wd = ui.clone();
+    let ui_lang_init = bundle.settings.general.ui_language;
     let stt_cmd_thread = thread::Builder::new()
         .name("vocalis-stt-cmd".to_string())
-        .spawn(move || run_cmd_stt_loop(cmd_recs, cmd_stt_rx, cmd_out_tx))
+        .spawn(move || run_cmd_stt_loop(cmd_recs, cmd_stt_rx, cmd_out_tx, ui_cmd_wd, ui_lang_init))
         .context("Failed to spawn stt-cmd thread")?;
 
-    // 5. Thread Dictation STT (Whisper lazy-load).
+    // 5. Thread Dictation STT (Whisper lazy-load + watchdog khởi động lại khi panic).
     let whisper_path =
         ModelsManifest::resolve_whisper_path(paths, &bundle.settings.dictation.whisper_model)
             .unwrap_or_else(|| {
@@ -260,16 +263,27 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
         hallucination: bundle.hallucinations.clone(),
     };
     let whisper_loaded_bg = Arc::clone(&whisper_loaded);
+    let ui_dict_wd = ui.clone();
     let stt_dict_thread = thread::Builder::new()
         .name("vocalis-stt-dict".to_string())
-        .spawn(move || run_dictation_loop(whisper_cfg, dict_rx, dict_out_tx, whisper_loaded_bg))
+        .spawn(move || {
+            run_dictation_watchdog(
+                whisper_cfg,
+                dict_rx,
+                dict_out_tx,
+                whisper_loaded_bg,
+                ui_dict_wd,
+                ui_lang_init,
+            )
+        })
         .context("Failed to spawn stt-dict thread")?;
 
-    // 6. Thread Input Executor tuần tự.
+    // 6. Thread Input Executor tuần tự (+ watchdog khởi động lại khi panic).
     let exec_cfg = build_executor_config(&bundle.settings);
+    let ui_exec_wd = ui.clone();
     let exec_thread = thread::Builder::new()
         .name("vocalis-input-exec".to_string())
-        .spawn(move || run_exec_loop(exec_cfg, exec_rx, exec_out_tx))
+        .spawn(move || run_exec_watchdog(exec_cfg, exec_rx, exec_out_tx, ui_exec_wd, ui_lang_init))
         .context("Failed to spawn input-exec thread")?;
 
     // 7. AudioSupervisor & Config watcher.
@@ -297,6 +311,8 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
     let ticker = tick(Duration::from_millis(250));
     let deadline = exit_after.map(|s| Instant::now() + Duration::from_secs(s));
     let mut last_whisper_idle_check = Instant::now();
+    let mut sleeping_since: Option<Instant> = Some(Instant::now());
+    let mut eco_qos_active = false;
 
     loop {
         if let Some(dl) = deadline
@@ -633,6 +649,14 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                     }
                     DictOut::Error(err) => {
                         error!(error = %err, "Dictation error");
+                        ui.try_send(UiCmd::SetLastCommand(err.clone()));
+                        if err.contains("AVX2") {
+                            ui.try_send(UiCmd::Speak {
+                                text: "CPU không hỗ trợ AVX2, tính năng đọc chính tả bị vô hiệu hóa."
+                                    .to_string(),
+                                lang: bundle.settings.general.ui_language,
+                            });
+                        }
                         ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
                     }
                 }
@@ -688,6 +712,22 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                         &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
                     );
                 }
+
+                // EcoQoS: chỉ bật khi ở chế độ Sleeping kéo dài >= 15 giây, tắt ngay khi thức.
+                if sm.mode_summary() == ModeSummary::Sleeping {
+                    let since = *sleeping_since.get_or_insert(now);
+                    if !eco_qos_active && now.duration_since(since) >= Duration::from_secs(15) {
+                        power::set_eco_qos(true);
+                        eco_qos_active = true;
+                    }
+                } else {
+                    sleeping_since = None;
+                    if eco_qos_active {
+                        power::set_eco_qos(false);
+                        eco_qos_active = false;
+                    }
+                }
+
                 if last_whisper_idle_check.elapsed() >= Duration::from_secs(30) {
                     let _ = dict_tx.try_send(DictMsg::CheckIdle);
                     last_whisper_idle_check = now;
@@ -697,6 +737,9 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
     }
 
     // Dừng sạch mọi thread.
+    if eco_qos_active {
+        power::set_eco_qos(false);
+    }
     ipc_shutdown.store(true, Ordering::Release);
     supervisor.stop();
     let _ = cmd_stt_tx.send(CmdSttMsg::Shutdown);
@@ -1341,14 +1384,31 @@ fn handle_execute_action(
     }
 }
 
+fn notify_component_restart(ui: &UiOverlayHandle, lang: Lang, component: &str) {
+    error!(component, "Worker thread panicked; restarting component");
+    let msg = if lang == Lang::Vi {
+        format!("Vocalis gặp lỗi ở {component}, đang khởi động lại thành phần…")
+    } else {
+        format!("Vocalis encountered an error in {component}, restarting component…")
+    };
+    ui.try_send(UiCmd::SetLastCommand(msg.clone()));
+    ui.try_send(UiCmd::Speak { text: msg, lang });
+    ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
+}
+
 fn run_cmd_stt_loop(
     mut recs: Vec<VoskCommandRecognizer>,
     rx: Receiver<CmdSttMsg>,
     tx: Sender<CmdSttOut>,
+    ui: UiOverlayHandle,
+    lang: Lang,
 ) {
     let mut last_partial = String::new();
     while let Ok(msg) = rx.recv() {
-        match msg {
+        if matches!(msg, CmdSttMsg::Shutdown) {
+            break;
+        }
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
             CmdSttMsg::Frames(frames) => {
                 for rec in &mut recs {
                     if let Ok(Some(p)) = rec.accept_frames(&frames)
@@ -1423,8 +1483,43 @@ fn run_cmd_stt_loop(
                 }
                 let _ = reply.send(oov);
             }
-            CmdSttMsg::Shutdown => break,
+            CmdSttMsg::Shutdown => {}
+        }));
+        if res.is_err() {
+            notify_component_restart(&ui, lang, "Vosk STT");
+            for rec in &mut recs {
+                rec.reset();
+            }
         }
+    }
+}
+
+fn run_dictation_watchdog(
+    cfg: WhisperConfig,
+    rx: Receiver<DictMsg>,
+    tx: Sender<DictOut>,
+    loaded_flag: Arc<AtomicBool>,
+    ui: UiOverlayHandle,
+    ui_lang: Lang,
+) {
+    for attempt in 0..=5 {
+        let cfg_c = cfg.clone();
+        let rx_c = rx.clone();
+        let tx_c = tx.clone();
+        let lf_c = Arc::clone(&loaded_flag);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            run_dictation_loop(cfg_c, rx_c, tx_c, lf_c);
+        }));
+        if res.is_ok() {
+            break;
+        }
+        loaded_flag.store(false, Ordering::Release);
+        notify_component_restart(&ui, ui_lang, "Whisper Dictation");
+        if attempt == 5 {
+            error!("Whisper Dictation exceeded max watchdog restarts");
+            break;
+        }
+        thread::sleep(Duration::from_millis(250 * (attempt + 1)));
     }
 }
 
@@ -1460,6 +1555,32 @@ fn run_dictation_loop(
                 break;
             }
         }
+    }
+}
+
+fn run_exec_watchdog(
+    cfg: ExecutorConfig,
+    rx: Receiver<ExecMsg>,
+    tx: Sender<Result<ExecOutcome, String>>,
+    ui: UiOverlayHandle,
+    ui_lang: Lang,
+) {
+    for attempt in 0..=5 {
+        let cfg_c = cfg.clone();
+        let rx_c = rx.clone();
+        let tx_c = tx.clone();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            run_exec_loop(cfg_c, rx_c, tx_c);
+        }));
+        if res.is_ok() {
+            break;
+        }
+        notify_component_restart(&ui, ui_lang, "Input Executor");
+        if attempt == 5 {
+            error!("Input Executor exceeded max watchdog restarts");
+            break;
+        }
+        thread::sleep(Duration::from_millis(250 * (attempt + 1)));
     }
 }
 

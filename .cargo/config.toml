@@ -3,6 +3,8 @@
 
 [env]
 LIBCLANG_PATH = { value = "C:\\Program Files\\LLVM\\bin", force = false }
-# Build whisper.cpp chuẩn AVX2 phân phối được, không khóa vào CPU máy build.
+# Build whisper.cpp chuẩn AVX2+FMA+F16C phân phối được (Intel 4th-gen+ / AMD Excavator+), không khóa CPU máy build.
 GGML_NATIVE = { value = "OFF", force = false }
 GGML_AVX2 = { value = "ON", force = false }
+GGML_FMA = { value = "ON", force = false }
+GGML_F16C = { value = "ON", force = false }

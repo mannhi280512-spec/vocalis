@@ -6,6 +6,7 @@ mod autostart;
 mod config_mgr;
 mod ipc_server;
 mod orchestrator;
+mod power;
 mod single_instance;
 mod state_machine;
 
@@ -112,12 +113,40 @@ fn init_logging(paths: &VocalisPaths) -> Option<tracing_appender::non_blocking::
     Some(guard)
 }
 
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown panic payload");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let thread_name = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        error!(
+            thread = %thread_name,
+            location = %location,
+            payload = %payload,
+            "Vocalis panic captured"
+        );
+        default_hook(info);
+    }));
+}
+
 fn main() -> Result<()> {
     ui_overlay::enable_per_monitor_v2();
 
     let cli = Cli::parse();
     let paths = VocalisPaths::discover().context("Không tìm được thư mục chuẩn Vocalis")?;
     let _log_guard = init_logging(&paths);
+    install_panic_hook();
 
     if cli.selftest {
         return cmd_selftest();

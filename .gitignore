@@ -1,5 +1,6 @@
 # Build artifacts & dependencies
 /target
+/dist
 /third_party/vosk/
 /third_party/.cache/
 /models/
