@@ -291,7 +291,7 @@ dependencies = [
  "hound",
  "rtrb",
  "rubato",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tracing",
  "windows 0.101.0",
  "windows-core 0.101.0",
@@ -303,7 +303,7 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "serde",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "toml",
 ]
 
@@ -312,7 +312,7 @@ name = "core-input"
 version = "0.1.0"
 dependencies = [
  "core-common",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "tracing",
  "unicode-normalization",
  "windows 0.101.0",
@@ -325,7 +325,7 @@ dependencies = [
  "core-common",
  "insta",
  "strsim",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "unicode-normalization",
 ]
 
@@ -336,7 +336,7 @@ dependencies = [
  "core-common",
  "hound",
  "serde",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "toml",
  "tracing",
  "unicode-normalization",
@@ -632,7 +632,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "windows-link 0.100.0",
 ]
 
@@ -1149,7 +1149,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
 ]
 
 [[package]]
@@ -1436,11 +1436,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "eed097e7ea265c0cc610729d5a2542355ca5767d9611d32047dd348bb81eb622"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.26",
 ]
 
 [[package]]
@@ -1456,9 +1456,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "9123361536d497a5b4cf8fec9ff0206aeeb0279cf109811f238a64a956fa8e16"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1589,7 +1589,7 @@ checksum = "56e3fe0775abb70cbc66b077673efaa6dcaaf562728ff553d61e82537737a554"
 dependencies = [
  "crossbeam-channel",
  "symlink",
- "thiserror 2.0.24",
+ "thiserror 2.0.26",
  "time",
  "tracing-subscriber",
 ]
@@ -1658,6 +1658,9 @@ name = "ui-overlay"
 version = "0.1.0"
 dependencies = [
  "core-common",
+ "crossbeam-channel",
+ "thiserror 2.0.26",
+ "tracing",
  "windows 0.101.0",
 ]
 

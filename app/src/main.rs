@@ -58,6 +58,10 @@ struct Cli {
     #[arg(long)]
     validate_config: bool,
 
+    /// Chạy tự kiểm tra Phase 3 (mở/đóng Mouse Grid 200 lần kiểm tra rò rỉ GDI & độ trễ < 50 ms) rồi thoát.
+    #[arg(long)]
+    selftest: bool,
+
     /// Thu âm mẫu WAV 16 kHz mono 16-bit PCM từ micro mặc định (chỉ ghi khi gọi rõ cờ — ADR-10).
     #[arg(long, value_name = "PATH.WAV")]
     record_fixture: Option<PathBuf>,
@@ -106,9 +110,15 @@ fn init_logging(paths: &VocalisPaths) -> Option<tracing_appender::non_blocking::
 }
 
 fn main() -> Result<()> {
+    ui_overlay::enable_per_monitor_v2();
+
     let cli = Cli::parse();
     let paths = VocalisPaths::discover().context("Không tìm được thư mục chuẩn Vocalis")?;
     let _log_guard = init_logging(&paths);
+
+    if cli.selftest {
+        return cmd_selftest();
+    }
 
     if cli.list_devices {
         return cmd_list_devices();
@@ -131,6 +141,48 @@ fn main() -> Result<()> {
     }
 
     orchestrator::run_engine(&paths, cli.exit_after)
+}
+
+fn cmd_selftest() -> Result<()> {
+    use ui_overlay::{StatusBarState, UiCmd, UiRuntime};
+
+    let (ev_tx, _ev_rx) = bounded(16);
+    let runtime = UiRuntime::spawn(StatusBarState::default(), false, false, 0.0, ev_tx)?;
+    let (reply_tx, reply_rx) = bounded(1);
+    runtime.handle().send(UiCmd::RunSelfTest {
+        cycles: 200,
+        reply: reply_tx,
+    })?;
+    let report = reply_rx
+        .recv_timeout(Duration::from_secs(30))
+        .context("SelfTest timed out")?;
+    runtime.stop();
+
+    println!(
+        "SelfTest Grid ({} cycles): GDI before={}, after={} (delta={}), first_show={:.2}ms, max_show={:.2}ms",
+        report.cycles,
+        report.gdi_before,
+        report.gdi_after,
+        report.gdi_after as i64 - report.gdi_before as i64,
+        report.first_show_ms,
+        report.max_show_ms
+    );
+
+    if report.gdi_after > report.gdi_before + 2 {
+        bail!(
+            "Phát hiện rò rỉ GDI object: trước={}, sau={}",
+            report.gdi_before,
+            report.gdi_after
+        );
+    }
+    if report.first_show_ms >= 50.0 {
+        bail!(
+            "Độ trễ hiện Mouse Grid lần đầu {:.2} ms >= 50 ms",
+            report.first_show_ms
+        );
+    }
+    println!("SelfTest PASSED!");
+    Ok(())
 }
 
 fn cmd_validate_config(paths: &VocalisPaths) -> Result<()> {

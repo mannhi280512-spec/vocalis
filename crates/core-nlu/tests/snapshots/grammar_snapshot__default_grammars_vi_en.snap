@@ -6,7 +6,7 @@ expression: report
 máy tính ơi
 [unk]
 
-=== Vi / Command (118 entries) ===
+=== Vi / Command (122 entries) ===
 bấm
 bắt đầu gõ
 chuyển cửa sổ
@@ -36,6 +36,10 @@ cuộn xuống năm
 cuộn xuống sáu
 cuộn xuống tám
 cắt
+di chuyển thanh trạng thái lên trên phải
+di chuyển thanh trạng thái lên trên trái
+di chuyển thanh trạng thái xuống dưới phải
+di chuyển thanh trạng thái xuống dưới trái
 dán
 dừng lại
 enter
@@ -183,7 +187,7 @@ nhả phím
 hey computer
 [unk]
 
-=== En / Command (115 entries) ===
+=== En / Command (119 entries) ===
 cancel
 click
 close window
@@ -223,6 +227,10 @@ minimize
 mouse down
 mouse grid
 mouse up
+move status bar bottom left
+move status bar bottom right
+move status bar top left
+move status bar top right
 open notepad
 open settings
 open start

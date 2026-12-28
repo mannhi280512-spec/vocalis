@@ -7,8 +7,14 @@ use anyhow::{Context, Result};
 use core_audio::{
     AudioSupervisor, FeedbackMute, SegmenterConfig, SupervisorConfig, SupervisorControl,
 };
-use core_common::{AudioEvent, BeepKind, Lang, LangChoice, ModeSummary, Settings, VocalisPaths};
-use core_input::{Action, ExecOutcome, ExecutorConfig, InjectStrategy, create_windows_executor};
+use core_common::{
+    AudioEvent, AudioFault, BeepKind, Lang, LangChoice, MicStatus, ModeSummary, Settings,
+    TargetMode, VocalisPaths,
+};
+use core_input::{
+    Action, BuiltinCmd, ExecOutcome, ExecutorConfig, GridOp, InjectStrategy, MouseButton,
+    create_windows_executor,
+};
 use core_nlu::{
     CommandMatcher, DictationOutput, DictationPostProcessor, generate_grammar_for_mode,
     normalize_text,
@@ -19,7 +25,11 @@ use core_stt::{
 };
 use crossbeam_channel::{Receiver, Sender, bounded, select, tick};
 use tracing::{error, info, warn};
-use ui_overlay::Beeper;
+use ui_overlay::grid::render::GridRenderData;
+use ui_overlay::{
+    GridMode, GridModel, MonitorInfo, OverlayPosition, StatusBarState, UiCmd, UiEvent,
+    UiOverlayHandle, UiRuntime, enum_monitors, monitor_for_cursor,
+};
 
 use crate::config_mgr::{
     ConfigBundle, load_initial_or_recover, start_config_watcher, try_load_bundle,
@@ -35,10 +45,7 @@ enum CmdSttMsg {
 }
 
 enum CmdSttOut {
-    Partial {
-        lang: Lang,
-        text: String,
-    },
+    Partial(String),
     Final {
         t_end: Instant,
         candidates: Vec<CommandFinal>,
@@ -64,6 +71,42 @@ enum ExecMsg {
     Shutdown,
 }
 
+struct GridSession {
+    monitor: MonitorInfo,
+    model: GridModel,
+}
+
+impl GridSession {
+    fn open_on_cursor(settings: &Settings) -> Self {
+        let monitors = enum_monitors();
+        let monitor = monitor_for_cursor(&monitors);
+        let mode = if settings.grid.mode.eq_ignore_ascii_case("dense") {
+            GridMode::Dense {
+                cols: settings.grid.dense_cols.max(2),
+                rows: settings.grid.dense_rows.max(2),
+            }
+        } else {
+            GridMode::Recursive3x3
+        };
+        let model = GridModel::new(
+            monitor.rect,
+            mode,
+            settings.grid.min_cell_px,
+            settings.grid.nudge_step_px,
+        );
+        Self { monitor, model }
+    }
+
+    fn render_data(&self, settings: &Settings) -> GridRenderData {
+        GridRenderData::from_model(
+            self.monitor,
+            &self.model,
+            &settings.grid,
+            settings.overlay.follow_system_high_contrast,
+        )
+    }
+}
+
 fn build_executor_config(settings: &Settings) -> ExecutorConfig {
     let mut per_app = BTreeMap::new();
     for (k, v) in &settings.dictation.per_app {
@@ -76,7 +119,7 @@ fn build_executor_config(settings: &Settings) -> ExecutorConfig {
     }
 }
 
-/// Khởi chạy toàn bộ runtime điều khiển giọng nói Phase 2 (AudioSupervisor + Vosk + Whisper + Router + InputExecutor + Beep + Hot-reload).
+/// Khởi chạy toàn bộ runtime Vocalis (Phase 3: Audio + Vosk + Whisper + Router + InputExecutor + Win32 Overlay/Grid/StatusBar + TTS/Beep + Hot-reload).
 pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
     let mut bundle: ConfigBundle = load_initial_or_recover(paths);
     for issue in &bundle.issues {
@@ -94,24 +137,40 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
         Instant::now(),
     );
     let mut dictation_post = DictationPostProcessor::new(bundle.settings.dictation.auto_capitalize);
-    let mut beeper = Beeper::new(
-        bundle.settings.feedback.beep,
-        bundle.settings.feedback.volume,
-    );
     let feedback_mute = Arc::new(FeedbackMute::new());
+    let mut grid_session: Option<GridSession> = None;
 
-    // 1. Khởi tạo các kênh giao tiếp giữa các thread (không dùng async runtime — ADR-09).
+    // 1. Kênh giao tiếp đa luồng (không dùng async runtime — ADR-09).
     let (audio_tx, audio_rx) = bounded::<AudioEvent>(64);
     let (cmd_stt_tx, cmd_stt_rx) = bounded::<CmdSttMsg>(128);
     let (cmd_out_tx, cmd_out_rx) = bounded::<CmdSttOut>(32);
-    // Hàng đợi Dictation giới hạn 3 utterance để tránh trễ tích lũy (mục 3.3).
     let (dict_tx, dict_rx) = bounded::<DictMsg>(3);
     let (dict_out_tx, dict_out_rx) = bounded::<DictOut>(8);
     let (exec_tx, exec_rx) = bounded::<ExecMsg>(32);
     let (exec_out_tx, exec_out_rx) = bounded::<Result<ExecOutcome, String>>(32);
+    let (ui_ev_tx, ui_ev_rx) = bounded::<UiEvent>(32);
     let (reload_tx, reload_rx) = bounded::<()>(4);
 
-    // 2. Thread Command STT (Vosk vi + en).
+    // 2. Win32 UI thread (Status Bar, Mouse Grid, Beeper, TTS, power/session/display events).
+    let initial_status = StatusBarState {
+        mode: ModeSummary::Sleeping,
+        lang: bundle.settings.general.ui_language,
+        position: OverlayPosition::from_str_lossy(&bundle.settings.overlay.position),
+        scale: bundle.settings.overlay.scale,
+        high_contrast: bundle.settings.overlay.high_contrast,
+        follow_system_hc: bundle.settings.overlay.follow_system_high_contrast,
+        ..StatusBarState::default()
+    };
+    let ui_runtime = UiRuntime::spawn(
+        initial_status,
+        bundle.settings.feedback.beep,
+        bundle.settings.feedback.tts,
+        bundle.settings.feedback.volume,
+        ui_ev_tx,
+    )?;
+    let ui = ui_runtime.handle();
+
+    // 3. Thread Command STT (Vosk vi + en).
     let init_vi_grm = generate_grammar_for_mode(
         &bundle.commands,
         &bundle.settings.general.wake_words,
@@ -147,7 +206,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
         .spawn(move || run_cmd_stt_loop(cmd_recs, cmd_stt_rx, cmd_out_tx))
         .context("Failed to spawn stt-cmd thread")?;
 
-    // 3. Thread Dictation STT (Whisper lazy-load, auto idle-unload).
+    // 4. Thread Dictation STT (Whisper lazy-load).
     let whisper_path =
         ModelsManifest::resolve_whisper_path(paths, &bundle.settings.dictation.whisper_model)
             .unwrap_or_else(|| {
@@ -169,14 +228,14 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
         .spawn(move || run_dictation_loop(whisper_cfg, dict_rx, dict_out_tx))
         .context("Failed to spawn stt-dict thread")?;
 
-    // 4. Thread Input Executor tuần tự.
+    // 5. Thread Input Executor tuần tự.
     let exec_cfg = build_executor_config(&bundle.settings);
     let exec_thread = thread::Builder::new()
         .name("vocalis-input-exec".to_string())
         .spawn(move || run_exec_loop(exec_cfg, exec_rx, exec_out_tx))
         .context("Failed to spawn input-exec thread")?;
 
-    // 5. AudioSupervisor & Config watcher (300 ms debounce).
+    // 6. AudioSupervisor & Config watcher.
     let sup_cfg = SupervisorConfig {
         device_id: bundle.settings.audio.device_id.clone(),
         fallback_to_default: bundle.settings.audio.fallback_to_default,
@@ -220,6 +279,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                     }
                     AudioEvent::SpeechDiscarded => {
                         let _ = cmd_stt_tx.try_send(CmdSttMsg::Reset);
+                        ui.try_send(UiCmd::SetPartial(String::new()));
                     }
                     AudioEvent::SpeechEnd { t, utterance } => {
                         let _ = cmd_stt_tx.send(CmdSttMsg::Finalize(t));
@@ -232,26 +292,75 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                                 .is_err()
                         {
                             warn!("Dictation queue full (3); please speak more slowly");
-                            play_beep(&beeper, &feedback_mute, BeepKind::Error);
+                            ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
                         }
                     }
                     AudioEvent::Fault(fault) => {
                         warn!(?fault, "Audio fault");
-                        play_beep(&beeper, &feedback_mute, BeepKind::Error);
+                        let status = match &fault {
+                            AudioFault::PrivacyBlocked(_) => {
+                                ui.try_send(UiCmd::Speak {
+                                    text: "Micro đang bị Windows chặn".to_string(),
+                                    lang: bundle.settings.general.ui_language,
+                                });
+                                MicStatus::PrivacyBlocked
+                            }
+                            other => MicStatus::Reconnecting {
+                                reason: format!("{other:?}"),
+                            },
+                        };
+                        ui.try_send(UiCmd::SetMicStatus(status));
+                        ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
                     }
                     AudioEvent::Recovered { device_name } => {
                         info!(device = %device_name, "Audio recovered");
-                        play_beep(&beeper, &feedback_mute, BeepKind::Ok);
+                        ui.try_send(UiCmd::SetMicStatus(MicStatus::Ok { device_name }));
+                        ui.try_send(UiCmd::PlayBeep(BeepKind::Ok));
                     }
                     AudioEvent::Level { .. } => {}
+                }
+            }
+
+            recv(ui_ev_rx) -> msg => {
+                let Ok(ev) = msg else { break };
+                match ev {
+                    UiEvent::FeedbackMutedForMs(ms) => {
+                        feedback_mute.mute_for_ms(ms);
+                    }
+                    UiEvent::PowerResumed => {
+                        info!("System resumed from sleep; restarting audio pipeline");
+                        let _ = sup_ctrl.send(SupervisorControl::RestartStream);
+                    }
+                    UiEvent::SessionLocked(locked) => {
+                        info!(locked, "Windows session lock state changed");
+                        let _ = sup_ctrl.send(SupervisorControl::SetPaused(locked));
+                        if locked {
+                            ui.try_send(UiCmd::HideGrid);
+                            grid_session = None;
+                        }
+                    }
+                    UiEvent::DisplayChanged => {
+                        if let Some(ref mut gs) = grid_session {
+                            let monitors = enum_monitors();
+                            let mon = monitor_for_cursor(&monitors);
+                            gs.monitor = mon;
+                            gs.model.switch_monitor(mon.rect);
+                            ui.try_send(UiCmd::ShowGrid {
+                                data: gs.render_data(&bundle.settings),
+                                requested_at: Instant::now(),
+                            });
+                        }
+                    }
                 }
             }
 
             recv(cmd_out_rx) -> msg => {
                 let Ok(out) = msg else { break };
                 match out {
-                    CmdSttOut::Partial { lang, text } => {
-                        tracing::debug!(lang = lang.as_code(), partial = %text, "Partial");
+                    CmdSttOut::Partial(text) => {
+                        if sm.mode_summary() != ModeSummary::Sleeping {
+                            ui.try_send(UiCmd::SetPartial(text));
+                        }
                     }
                     CmdSttOut::Final { t_end, candidates } => {
                         let now = Instant::now();
@@ -276,16 +385,18 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                             );
                             if let ArbitrationDecision::Matched { lang, text, mean_conf, .. } = decision {
                                 info!(lang = lang.as_code(), text = %text, mean_conf, latency_ms, "Wake word recognized");
+                                ui.try_send(UiCmd::SetLastCommand(text));
                                 let effects = sm.on_wake(now);
                                 apply_effects(
                                     effects,
+                                    &mut sm,
                                     &bundle,
                                     &cmd_stt_tx,
                                     &exec_tx,
                                     &sup_ctrl,
-                                    &beeper,
-                                    &feedback_mute,
+                                    &ui,
                                     &mut dictation_post,
+                                    &mut grid_session,
                                 );
                             }
                         } else {
@@ -310,27 +421,31 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                                     matched: (id, dangerous, action),
                                 } => {
                                     info!(lang = lang.as_code(), id = %id, text = %text, mean_conf, latency_ms, "Command matched");
+                                    ui.try_send(UiCmd::SetLastCommand(text));
                                     let effects = sm.on_command(&id, dangerous, action, now);
                                     apply_effects(
                                         effects,
+                                        &mut sm,
                                         &bundle,
                                         &cmd_stt_tx,
                                         &exec_tx,
                                         &sup_ctrl,
-                                        &beeper,
-                                        &feedback_mute,
+                                        &ui,
                                         &mut dictation_post,
+                                        &mut grid_session,
                                     );
                                 }
                                 ArbitrationDecision::BelowThreshold { lang, text, mean_conf } => {
                                     info!(lang = lang.as_code(), text = %text, mean_conf, "Command below threshold");
+                                    ui.try_send(UiCmd::SetPartial(String::new()));
                                     if mode != ModeSummary::Dictation {
-                                        play_beep(&beeper, &feedback_mute, BeepKind::Unknown);
+                                        ui.try_send(UiCmd::PlayBeep(BeepKind::Unknown));
                                     }
                                 }
                                 ArbitrationDecision::Unknown => {
+                                    ui.try_send(UiCmd::SetPartial(String::new()));
                                     if mode != ModeSummary::Dictation {
-                                        play_beep(&beeper, &feedback_mute, BeepKind::Unknown);
+                                        ui.try_send(UiCmd::PlayBeep(BeepKind::Unknown));
                                     }
                                 }
                             }
@@ -349,12 +464,13 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                         match dictation_post.process(&text, sm.dictation_lang()) {
                             DictationOutput::Text(clean) => {
                                 info!(text = %clean, "Dictation typing");
+                                ui.try_send(UiCmd::SetLastCommand(clean.clone()));
                                 let _ = exec_tx.send(ExecMsg::Dictation(clean));
                             }
                             DictationOutput::ScratchLast => {
                                 info!("Dictation scratch_that");
                                 let _ = exec_tx.send(ExecMsg::Action(Action::Builtin {
-                                    name: core_input::BuiltinCmd::ScratchThat,
+                                    name: BuiltinCmd::ScratchThat,
                                 }));
                             }
                             DictationOutput::Empty => {}
@@ -362,7 +478,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                     }
                     DictOut::Error(err) => {
                         error!(error = %err, "Dictation error");
-                        play_beep(&beeper, &feedback_mute, BeepKind::Error);
+                        ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
                     }
                 }
             }
@@ -372,18 +488,23 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                     match res {
                         Ok(ExecOutcome::BlockedUipi { target_exe }) => {
                             warn!(?target_exe, "Cửa sổ này đang chạy quyền quản trị, Vocalis không điều khiển được");
-                            play_beep(&beeper, &feedback_mute, BeepKind::Error);
+                            ui.try_send(UiCmd::Speak {
+                                text: "Cửa sổ này đang chạy quyền quản trị, Vocalis không điều khiển được".to_string(),
+                                lang: bundle.settings.general.ui_language,
+                            });
                         }
                         Ok(ExecOutcome::BlockedSecureDesktop) => {
-                            warn!("Windows đang ở Secure Desktop, tạm dừng đầu vào");
+                            warn!("Windows đang yêu cầu xác nhận bảo mật (Secure Desktop)");
+                            ui.try_send(UiCmd::SetLastCommand("Windows đang yêu cầu xác nhận bảo mật".to_string()));
                         }
                         Ok(ExecOutcome::Typed { ime_warning: Some(ime), .. }) => {
-                            warn!(ime = %ime, "Phát hiện bộ gõ tiếng Việt đang chạy; khuyên chuyển sang chế độ E hoặc dùng clipboard fallback");
+                            warn!(ime = %ime, "Phát hiện bộ gõ tiếng Việt đang chạy");
+                            ui.try_send(UiCmd::SetLastCommand(format!("Phát hiện {ime} (đang dùng clipboard)")));
                         }
                         Ok(_) => {}
                         Err(err) => {
                             warn!(error = %err, "Input execution error");
-                            play_beep(&beeper, &feedback_mute, BeepKind::Error);
+                            ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
                         }
                     }
                 }
@@ -405,10 +526,17 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                             new_bundle.settings.general.command_idle_timeout_sec,
                             new_bundle.settings.recognition.confirm_all_commands,
                         );
-                        beeper.update(
-                            new_bundle.settings.feedback.beep,
-                            new_bundle.settings.feedback.volume,
-                        );
+                        ui.try_send(UiCmd::UpdateFeedback {
+                            beep: new_bundle.settings.feedback.beep,
+                            tts: new_bundle.settings.feedback.tts,
+                            volume: new_bundle.settings.feedback.volume,
+                        });
+                        ui.try_send(UiCmd::UpdateOverlayStyle {
+                            position: OverlayPosition::from_str_lossy(&new_bundle.settings.overlay.position),
+                            scale: new_bundle.settings.overlay.scale,
+                            high_contrast: new_bundle.settings.overlay.high_contrast,
+                            follow_system_hc: new_bundle.settings.overlay.follow_system_high_contrast,
+                        });
                         let _ = sup_ctrl.send(SupervisorControl::SetSensitivity(
                             new_bundle.settings.audio.vad_sensitivity,
                         ));
@@ -417,12 +545,13 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                         )));
                         bundle = new_bundle;
                         push_mode_grammars(&bundle, sm.mode_summary(), &cmd_stt_tx);
-                        play_beep(&beeper, &feedback_mute, BeepKind::Ok);
+                        ui.try_send(UiCmd::PlayBeep(BeepKind::Ok));
                         info!(commands = bundle.commands.len(), "Config hot-reloaded successfully");
                     }
                     Err(err_msg) => {
                         error!(error = %err_msg, "Hot-reload failed; keeping previous valid config");
-                        play_beep(&beeper, &feedback_mute, BeepKind::Error);
+                        ui.try_send(UiCmd::SetLastCommand(err_msg));
+                        ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
                     }
                 }
             }
@@ -433,13 +562,14 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                 if !effects.is_empty() {
                     apply_effects(
                         effects,
+                        &mut sm,
                         &bundle,
                         &cmd_stt_tx,
                         &exec_tx,
                         &sup_ctrl,
-                        &beeper,
-                        &feedback_mute,
+                        &ui,
                         &mut dictation_post,
+                        &mut grid_session,
                     );
                 }
                 if last_whisper_idle_check.elapsed() >= Duration::from_secs(30) {
@@ -455,15 +585,11 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
     let _ = cmd_stt_tx.send(CmdSttMsg::Shutdown);
     let _ = dict_tx.send(DictMsg::Shutdown);
     let _ = exec_tx.send(ExecMsg::Shutdown);
+    ui_runtime.stop();
     let _ = stt_cmd_thread.join();
     let _ = stt_dict_thread.join();
     let _ = exec_thread.join();
     Ok(())
-}
-
-fn play_beep(beeper: &Beeper, mute: &FeedbackMute, kind: BeepKind) {
-    let dur = beeper.play(kind);
-    mute.mute_for_ms(dur);
 }
 
 fn push_mode_grammars(bundle: &ConfigBundle, mode: ModeSummary, cmd_stt_tx: &Sender<CmdSttMsg>) {
@@ -482,23 +608,55 @@ fn push_mode_grammars(bundle: &ConfigBundle, mode: ModeSummary, cmd_stt_tx: &Sen
     let _ = cmd_stt_tx.send(CmdSttMsg::UpdateGrammars { vi, en });
 }
 
+fn current_ui_lang(sm: &ModeStateMachine, settings: &Settings) -> Lang {
+    match sm.dictation_lang() {
+        LangChoice::En => Lang::En,
+        LangChoice::Vi => Lang::Vi,
+        LangChoice::Auto => settings.general.ui_language,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_effects(
     effects: Vec<SmEffect>,
+    sm: &mut ModeStateMachine,
     bundle: &ConfigBundle,
     cmd_stt_tx: &Sender<CmdSttMsg>,
     exec_tx: &Sender<ExecMsg>,
     sup_ctrl: &Sender<SupervisorControl>,
-    beeper: &Beeper,
-    mute: &FeedbackMute,
+    ui: &UiOverlayHandle,
     dictation_post: &mut DictationPostProcessor,
+    grid_session: &mut Option<GridSession>,
 ) {
     for eff in effects {
         match eff {
-            SmEffect::Beep(kind) => play_beep(beeper, mute, kind),
+            SmEffect::Beep(kind) => ui.try_send(UiCmd::PlayBeep(kind)),
             SmEffect::ModeChanged(new_mode) => {
                 info!(mode = ?new_mode, "Mode transitioned");
+                ui.try_send(UiCmd::SetMode {
+                    mode: new_mode,
+                    lang: current_ui_lang(sm, &bundle.settings),
+                });
                 push_mode_grammars(bundle, new_mode, cmd_stt_tx);
+
+                if new_mode == ModeSummary::Grid {
+                    let gs = GridSession::open_on_cursor(&bundle.settings);
+                    let (cx, cy) = gs.model.target_point();
+                    ui.try_send(UiCmd::ShowGrid {
+                        data: gs.render_data(&bundle.settings),
+                        requested_at: Instant::now(),
+                    });
+                    let _ = exec_tx.send(ExecMsg::Action(Action::Move {
+                        x: cx,
+                        y: cy,
+                        relative: false,
+                    }));
+                    *grid_session = Some(gs);
+                } else if grid_session.is_some() {
+                    ui.try_send(UiCmd::HideGrid);
+                    *grid_session = None;
+                }
+
                 let hangover_ms = if new_mode == ModeSummary::Dictation {
                     dictation_post.reset();
                     bundle.settings.audio.hangover_ms_dictation
@@ -519,19 +677,227 @@ fn apply_effects(
             }
             SmEffect::DictationLangChanged(lang) => {
                 info!(?lang, "Dictation language updated");
+                ui.try_send(UiCmd::SetMode {
+                    mode: sm.mode_summary(),
+                    lang: current_ui_lang(sm, &bundle.settings),
+                });
             }
             SmEffect::PromptConfirm { command_id } => {
-                info!(command_id = %command_id, "Xác nhận lệnh nguy hiểm: nói 'đồng ý' / 'yes' trong 5 giây");
+                let prompt = if bundle.settings.general.ui_language == Lang::Vi {
+                    format!("Xác nhận {command_id}? Nói đồng ý trong 5 giây.")
+                } else {
+                    format!("Confirm {command_id}? Say yes within 5 seconds.")
+                };
+                info!(command_id = %command_id, "{prompt}");
+                ui.try_send(UiCmd::SetLastCommand(prompt.clone()));
+                ui.try_send(UiCmd::Speak {
+                    text: prompt,
+                    lang: bundle.settings.general.ui_language,
+                });
             }
             SmEffect::ReleaseKeys => {
                 let _ = exec_tx.send(ExecMsg::ReleaseKeys);
             }
             SmEffect::Execute(action) => {
-                let _ = exec_tx.send(ExecMsg::Action(action));
+                handle_execute_action(
+                    action,
+                    sm,
+                    bundle,
+                    cmd_stt_tx,
+                    exec_tx,
+                    sup_ctrl,
+                    ui,
+                    dictation_post,
+                    grid_session,
+                );
             }
             SmEffect::StatusMessage(msg) => {
                 info!(%msg);
+                ui.try_send(UiCmd::SetLastCommand(msg));
             }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_execute_action(
+    action: Action,
+    sm: &mut ModeStateMachine,
+    bundle: &ConfigBundle,
+    cmd_stt_tx: &Sender<CmdSttMsg>,
+    exec_tx: &Sender<ExecMsg>,
+    sup_ctrl: &Sender<SupervisorControl>,
+    ui: &UiOverlayHandle,
+    dictation_post: &mut DictationPostProcessor,
+    grid_session: &mut Option<GridSession>,
+) {
+    match action {
+        Action::Grid { op } => {
+            if let Some(gs) = grid_session.as_mut() {
+                let maybe_pt = match op {
+                    GridOp::Select(n) => gs.model.select_cell(n),
+                    GridOp::NudgeLeft => Some(gs.model.nudge(-1, 0)),
+                    GridOp::NudgeRight => Some(gs.model.nudge(1, 0)),
+                    GridOp::NudgeUp => Some(gs.model.nudge(0, -1)),
+                    GridOp::NudgeDown => Some(gs.model.nudge(0, 1)),
+                    GridOp::Back => gs.model.back(),
+                    GridOp::Monitor(idx) => {
+                        let monitors = enum_monitors();
+                        if let Some(mon) = monitors.into_iter().find(|m| m.index == idx) {
+                            gs.monitor = mon;
+                            Some(gs.model.switch_monitor(mon.rect))
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some((x, y)) = maybe_pt {
+                    ui.try_send(UiCmd::ShowGrid {
+                        data: gs.render_data(&bundle.settings),
+                        requested_at: Instant::now(),
+                    });
+                    let _ = exec_tx.send(ExecMsg::Action(Action::Move {
+                        x,
+                        y,
+                        relative: false,
+                    }));
+                }
+            }
+        }
+        Action::DragMark => {
+            if let Some(gs) = grid_session.as_mut() {
+                let pt = gs.model.mark_drag();
+                info!(?pt, "Marked drag start point on grid");
+                ui.try_send(UiCmd::ShowGrid {
+                    data: gs.render_data(&bundle.settings),
+                    requested_at: Instant::now(),
+                });
+            }
+        }
+        Action::DragDrop => {
+            if let Some(gs) = grid_session.as_mut()
+                && let Some((mx, my)) = gs.model.take_drag_mark()
+            {
+                let (tx, ty) = gs.model.target_point();
+                ui.try_send(UiCmd::HideGrid);
+                *grid_session = None;
+                let back_eff = sm.on_command(
+                    "mode.command",
+                    false,
+                    Action::Mode {
+                        to: TargetMode::Command,
+                    },
+                    Instant::now(),
+                );
+                apply_effects(
+                    back_eff,
+                    sm,
+                    bundle,
+                    cmd_stt_tx,
+                    exec_tx,
+                    sup_ctrl,
+                    ui,
+                    dictation_post,
+                    grid_session,
+                );
+                let drag_seq = Action::Sequence {
+                    steps: vec![
+                        Action::Move {
+                            x: mx,
+                            y: my,
+                            relative: false,
+                        },
+                        Action::Delay { ms: 30 },
+                        Action::MouseDown {
+                            button: MouseButton::Left,
+                        },
+                        Action::Delay { ms: 60 },
+                        Action::Move {
+                            x: tx,
+                            y: ty,
+                            relative: false,
+                        },
+                        Action::Delay { ms: 60 },
+                        Action::MouseUp {
+                            button: MouseButton::Left,
+                        },
+                    ],
+                };
+                let _ = exec_tx.send(ExecMsg::Action(drag_seq));
+            }
+        }
+        Action::Click { button, count } if grid_session.is_some() => {
+            // Ẩn grid TRƯỚC khi gửi click để tránh nhiễu thị giác (mục 4 Phase 3).
+            let target_pt = grid_session.as_ref().map(|gs| gs.model.target_point());
+            ui.try_send(UiCmd::HideGrid);
+            *grid_session = None;
+            let back_eff = sm.on_command(
+                "mode.command",
+                false,
+                Action::Mode {
+                    to: TargetMode::Command,
+                },
+                Instant::now(),
+            );
+            apply_effects(
+                back_eff,
+                sm,
+                bundle,
+                cmd_stt_tx,
+                exec_tx,
+                sup_ctrl,
+                ui,
+                dictation_post,
+                grid_session,
+            );
+            if let Some((x, y)) = target_pt {
+                let seq = Action::Sequence {
+                    steps: vec![
+                        Action::Move {
+                            x,
+                            y,
+                            relative: false,
+                        },
+                        Action::Delay { ms: 15 },
+                        Action::Click { button, count },
+                    ],
+                };
+                let _ = exec_tx.send(ExecMsg::Action(seq));
+            }
+        }
+        Action::Builtin {
+            name: BuiltinCmd::Other(ref name),
+        } => match name.as_str() {
+            "move_status_bar_top_left" => {
+                ui.try_send(UiCmd::MoveStatusBar(OverlayPosition::TopLeft))
+            }
+            "move_status_bar_top_right" => {
+                ui.try_send(UiCmd::MoveStatusBar(OverlayPosition::TopRight))
+            }
+            "move_status_bar_bottom_left" => {
+                ui.try_send(UiCmd::MoveStatusBar(OverlayPosition::BottomLeft))
+            }
+            "move_status_bar_bottom_right" => {
+                ui.try_send(UiCmd::MoveStatusBar(OverlayPosition::BottomRight))
+            }
+            _ => {}
+        },
+        Action::Builtin {
+            name: BuiltinCmd::ReadStatus,
+        } => {
+            let text = format!(
+                "Chế độ {:?}, ngôn ngữ {:?}",
+                sm.mode_summary(),
+                sm.dictation_lang()
+            );
+            ui.try_send(UiCmd::SetLastCommand(text.clone()));
+            ui.try_send(UiCmd::Speak {
+                text,
+                lang: bundle.settings.general.ui_language,
+            });
+        }
+        other => {
+            let _ = exec_tx.send(ExecMsg::Action(other));
         }
     }
 }
@@ -550,10 +916,7 @@ fn run_cmd_stt_loop(
                         && p != last_partial
                     {
                         last_partial = p.clone();
-                        let _ = tx.try_send(CmdSttOut::Partial {
-                            lang: rec.lang(),
-                            text: p,
-                        });
+                        let _ = tx.try_send(CmdSttOut::Partial(p));
                     }
                 }
             }

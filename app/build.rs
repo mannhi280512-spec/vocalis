@@ -19,6 +19,21 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", vosk_dir.display());
 
+    // Nhúng Windows manifest (PerMonitorV2 + asInvoker) vào binary khi build bằng MSVC.
+    let manifest_path = workspace_root.join("assets").join("app.manifest");
+    println!("cargo:rerun-if-changed={}", manifest_path.display());
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        && manifest_path.exists()
+    {
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+            manifest_path.display()
+        );
+        println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
+    }
+
     if !vosk_dir.exists() {
         println!(
             "cargo:warning=third_party/vosk not found at {}. Run scripts/fetch-deps.ps1 first.",

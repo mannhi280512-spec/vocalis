@@ -421,3 +421,31 @@ phrases.vi = ["đọc trạng thái"]
 phrases.en = ["read status"]
 modes = ["command"]
 action = { type = "builtin", name = "read_status" }
+
+[[command]]
+id = "overlay.move_top_left"
+phrases.vi = ["di chuyển thanh trạng thái lên trên trái"]
+phrases.en = ["move status bar top left"]
+modes = ["command"]
+action = { type = "builtin", name = "move_status_bar_top_left" }
+
+[[command]]
+id = "overlay.move_top_right"
+phrases.vi = ["di chuyển thanh trạng thái lên trên phải"]
+phrases.en = ["move status bar top right"]
+modes = ["command"]
+action = { type = "builtin", name = "move_status_bar_top_right" }
+
+[[command]]
+id = "overlay.move_bottom_left"
+phrases.vi = ["di chuyển thanh trạng thái xuống dưới trái"]
+phrases.en = ["move status bar bottom left"]
+modes = ["command"]
+action = { type = "builtin", name = "move_status_bar_bottom_left" }
+
+[[command]]
+id = "overlay.move_bottom_right"
+phrases.vi = ["di chuyển thanh trạng thái xuống dưới phải"]
+phrases.en = ["move status bar bottom right"]
+modes = ["command"]
+action = { type = "builtin", name = "move_status_bar_bottom_right" }

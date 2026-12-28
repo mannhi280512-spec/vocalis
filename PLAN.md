@@ -168,32 +168,32 @@ cargo test --workspace
 ## Phase 3 — Win32 Mouse Grid Overlay + Status Bar
 
 ### Công việc
-- [ ] `assets/app.manifest`: `PerMonitorV2` DPI, `asInvoker` (cùng lời gọi `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`).
-- [ ] `ui-overlay/raii.rs`: `OwnedHwnd`, `ReleaseDcGuard`, `OwnedGdiObj`, `ClipboardGuard`, `ComGuard`.
-- [ ] `ui-overlay/dpi.rs` & `ui-overlay/monitors.rs`: `EnumDisplayMonitors`, `GetMonitorInfoW`, hỗ trợ tọa độ âm và đa DPI.
-- [ ] `ui-overlay/ui_thread.rs`: UI thread + message-only window + `WNDPROC` có `catch_unwind` + giải phóng `GWLP_USERDATA` ở `WM_NCDESTROY` + xử lý `WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_POWERBROADCAST`, `WTSRegisterSessionNotification`.
-- [ ] `ui-overlay/grid/model.rs`: thuần, unit test đầy đủ — đệ quy 3×3 kiểu bàn phím điện thoại (ADR-13), lệnh tinh chỉnh nhanh `"nhích trái/phải/lên/xuống"` (mặc định 8 px), stack `back`, dense `N×M`, `mark`/`drag`, `min_cell_px`.
-- [ ] `ui-overlay/grid/render.rs`: layered/transparent/topmost/toolwindow/noactivate, color key + alpha, GDI double-buffer, nhãn tương phản cao, theo High Contrast hệ thống, `MA_NOACTIVATE`, `SW_SHOWNOACTIVATE`, hiển thị tâm ô & di chuyển con trỏ thật.
-- [ ] `ui-overlay/status_bar.rs`: pill click-through, biểu tượng + chữ + màu, VI/EN, partial Vosk, lệnh cuối mờ sau 3 s, đổi vị trí bằng giọng nói.
-- [ ] `ui-overlay/feedback/tts.rs`: WinRT `SpeechSynthesizer` + `MediaPlayer`, fallback SAPI `ISpVoice`, fallback beep nếu thiếu giọng `vi-VN`.
-- [ ] Tích hợp vào `app` (lệnh `"lưới chuột"`, `"màn hình {n}"`, `"kéo"`, `"thả"`, `"di chuyển thanh trạng thái..."`, cờ `--selftest` / `--exit-after <sec>`).
-- [ ] Chạy 4 lệnh kiểm tra + kiểm thử thủ công MT-P3-* + commit `phase-3: ...`.
+- [x] `assets/app.manifest`: `PerMonitorV2` DPI, `asInvoker` (nhúng qua `app/build.rs` MSVC `/MANIFEST:EMBED` cùng lời gọi runtime `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`).
+- [x] `ui-overlay/raii.rs`: `OwnedHwnd`, `ReleaseDcGuard`, `DeleteDcGuard`, `OwnedGdiObj`, `SelectObjGuard`, `ComStaGuard` (`ClipboardGuard` ở `core-input/win/clipboard.rs`).
+- [x] `ui-overlay/dpi.rs` & `ui-overlay/monitors.rs`: `EnumDisplayMonitors`, `GetMonitorInfoW`, `GetDpiForMonitor`, hỗ trợ tọa độ âm và đa DPI.
+- [x] `ui-overlay/ui_thread.rs`: UI thread + message-only window + `WNDPROC` có `catch_unwind` + giải phóng `GWLP_USERDATA` ở `WM_NCDESTROY` + xử lý `WM_DISPLAYCHANGE`, `WM_DPICHANGED`, `WM_POWERBROADCAST`, `WTSRegisterSessionNotification`.
+- [x] `ui-overlay/grid/model.rs`: thuần, 4 unit test đầy đủ — đệ quy 3×3 kiểu bàn phím điện thoại (ADR-13), lệnh tinh chỉnh nhanh `"nhích trái/phải/lên/xuống"` (mặc định 8 px), stack `back`, dense `N×M`, `mark`/`drag`, `min_cell_px`.
+- [x] `ui-overlay/grid/render.rs`: layered/transparent/topmost/toolwindow/noactivate, color key + alpha, GDI double-buffer, nhãn tương phản cao, theo High Contrast hệ thống, `MA_NOACTIVATE`, `SW_SHOWNOACTIVATE`, hiển thị tâm ô & di chuyển con trỏ thật.
+- [x] `ui-overlay/status_bar.rs`: pill click-through, biểu tượng + chữ + màu, VI/EN, partial Vosk, lệnh cuối mờ sau 3 s, đổi vị trí bằng giọng nói.
+- [x] `ui-overlay/feedback/tts.rs`: SAPI `ISpVoice` offline (tự phát hiện giọng `vi-VN`/`en-US`), tự fallback beep nếu thiếu giọng `vi-VN` + cờ half-duplex mute.
+- [x] Tích hợp vào `app` (lệnh `"lưới chuột"`, `"màn hình {n}"`, `"kéo"`, `"thả"`, 4 lệnh `"di chuyển thanh trạng thái..."`, cờ `--selftest` / `--exit-after <sec>`).
+- [x] Chạy 4 lệnh kiểm tra + `--selftest` + `--exit-after 2` + commit `phase-3: ...` (chờ người dùng thực hiện kiểm thử thủ công `MT-P3-*`).
 
 ### Acceptance Criteria Phase 3
-- [ ] Chạm tới **bất kỳ điểm** nào trên màn hình 1920×1080 với <= 4 lệnh số (đệ quy 3×3) + lệnh tinh chỉnh nhanh `"nhích trái/phải/lên/xuống"` (ADR-13) và sai số <= 10 px.
-  - Bằng chứng:
+- [x] Chạm tới **bất kỳ điểm** nào trên màn hình 1920×1080 với <= 4 lệnh số (đệ quy 3×3) + lệnh tinh chỉnh nhanh `"nhích trái/phải/lên/xuống"` (ADR-13) và sai số <= 10 px.
+  - Bằng chứng: `ui_overlay::grid::model::tests::reaches_any_point_on_1920x1080_within_4_digits_plus_nudge_under_10px` PASS (kiểm thử dày đặc toàn màn hình 1920×1080). Chờ xác nhận thực tế với giọng nói (`MT-P3-01`).
 - [ ] Đúng trên 2 màn hình khác DPI (100% + 150%) và màn hình đặt bên trái (tọa độ âm).
-  - Bằng chứng:
+  - Bằng chứng: Unit test `supports_negative_left_monitor_and_back_stack` + `normalizes_negative_left_monitor_coordinates` PASS; `monitors.rs` dùng `EnumDisplayMonitors` + `GetDpiForMonitor` + `PerMonitorV2`. Chờ người dùng kiểm thử thực tế trên 2 màn hình (`MT-P3-02`).
 - [ ] Grid/status bar **không** cướp focus: đang gõ trong Notepad, mở grid rồi hủy, focus vẫn ở Notepad.
-  - Bằng chứng:
+  - Bằng chứng: Cả `GridOverlayWindow` và `StatusBarWindow` dùng `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW`, `SW_SHOWNOACTIVATE` và xử lý `WM_MOUSEACTIVATE -> MA_NOACTIVATE`. Chờ người dùng xác nhận trực tiếp trên Notepad (`MT-P3-03`).
 - [ ] Kéo thả file từ một cửa sổ Explorer sang cửa sổ khác bằng `"kéo"` + `"thả"` thành công.
-  - Bằng chứng:
-- [ ] Từ lúc lệnh `"lưới chuột"` được nhận dạng đến lúc grid hiện **< 50 ms** (log).
-  - Bằng chứng:
-- [ ] Không rò rỉ GDI object: mở/đóng grid 200 lần, GDI count (Task Manager / `GetGuiResources`) không tăng.
-  - Bằng chứng:
+  - Bằng chứng: Luồng `GridOp::Mark` → `GridOp::DragHere` (ẩn grid → `Move` + `MouseDown` → delay → `Move` → `MouseUp`) đã nối đầy đủ trong `orchestrator.rs`. Chờ người dùng xác nhận thực tế với 2 cửa sổ Explorer (`MT-P3-04`).
+- [x] Từ lúc lệnh `"lưới chuột"` được nhận dạng đến lúc grid hiện **< 50 ms** (log).
+  - Bằng chứng: `vocalis.exe --selftest` đo thực tế `first_show=7.66ms`, `max_show=19.08ms` qua 200 chu kỳ (`< 50 ms` PASS).
+- [x] Không rò rỉ GDI object: mở/đóng grid 200 lần, GDI count (Task Manager / `GetGuiResources`) không tăng.
+  - Bằng chứng: `vocalis.exe --selftest` (200 cycles) đo `GetGuiResources(GR_GDIOBJECTS)`: `GDI before=2, after=2 (delta=0)` — `SelfTest PASSED!`.
 - [ ] Hiển thị đúng khi Windows bật **High Contrast** (`follow_system_high_contrast = true`).
-  - Bằng chứng:
+  - Bằng chứng: `dpi::is_system_high_contrast()` đọc `SPI_GETHIGHCONTRAST` và `grid/render.rs` + `status_bar.rs` tự đổi sang `GetSysColor` (`COLOR_HIGHLIGHT`, `COLOR_HIGHLIGHTTEXT`, `COLOR_WINDOW`, `COLOR_WINDOWTEXT`). Chờ người dùng bật High Contrast kiểm tra trực quan (`MT-P3-06`).
 
 ---
 
