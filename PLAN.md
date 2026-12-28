@@ -1,6 +1,6 @@
 # Kế hoạch triển khai Vocalis (`PLAN.md`)
 
-> **Trạng thái hiện tại:** Đã hoàn tất **Phase 0** tại `C:\dev\vocalis` (toàn bộ 4 cổng kiểm tra xanh, đủ bằng chứng AC). Sẵn sàng bước sang **Phase 1**.
+> **Trạng thái hiện tại:** Đã hoàn tất triển khai **Phase 1** tại `C:\dev\vocalis` (25 unit test + 3 integration test `--ignored` xanh, 4 cổng kiểm tra xanh). Chờ người dùng kiểm tra thủ công rút/cắm micro USB (`MT-P1-03`) và chốt hướng xử lý RSS khi nạp đồng thời 2 model Vosk (`vi` + `en`) trước khi sang Phase 2.
 > **Chú giải:** `[ ]` chưa làm · `[x]` đã xong (chỉ đánh dấu khi có kết quả/bằng chứng).
 
 ## Quy trình bắt buộc cuối mỗi Phase
@@ -83,46 +83,46 @@ cargo test --workspace
 ## Phase 1 — Core Audio + VAD + STT
 
 ### Công việc
-- [ ] `core-common`: hoàn thiện `mode.rs`, `events.rs`, `paths.rs`, `error.rs`, phần cơ bản của `config.rs`.
-- [ ] `core-audio/device.rs`: liệt kê thiết bị thu âm (tên thân thiện, id ổn định), truy vấn thiết bị mặc định.
-- [ ] `core-audio/capture.rs`: mở stream `cpal` (WASAPI shared) theo id hoặc default; callback realtime đẩy `f32` vào `rtrb` (không alloc/lock/log, đếm `dropped_frames`).
-- [ ] `core-audio/resample.rs`: downmix về mono và resample bằng `rubato` → 16 kHz mono `i16` (xử lý 48k stereo, 44.1k, v.v.).
-- [ ] `core-audio/vad/energy.rs`: energy gate (RMS + noise floor thích nghi EMA).
-- [ ] `core-audio/vad/earshot.rs` (+ `vad/mod.rs` ánh xạ `vad_sensitivity` 0..100, feature `silero` stub/optional tắt mặc định).
-- [ ] `core-audio/segmenter.rs`: pre-roll 300 ms, hangover 500/800 ms, min 250 ms (400 ms cho dictation), max 15 s + unit test.
-- [ ] `core-audio/supervisor.rs`:
-  - [ ] Backoff mũ 250 ms → 4 s, ưu tiên `device_id`, tùy chọn `fallback_to_default`.
-  - [ ] `IMMNotificationClient` qua `#[implement]` (hoặc polling 3 s khi lỗi làm fallback).
-  - [ ] Phát hiện stream "câm" (`10 s` liên tục `RMS == 0.0`).
-  - [ ] Phát hiện Windows Privacy chặn micro + báo mở `ms-settings:privacy-microphone`.
-  - [ ] Beep lỗi một lần mỗi lần fault (không spam).
-- [ ] `core-stt/traits.rs`: trait `CommandRecognizer`, `DictationEngine`, `SttEngine`.
-- [ ] `core-stt/vosk_cmd.rs`: backend Vosk (`vi` + `en`), `set_words(true)`, `mean_conf`, tạo lại recognizer khi đổi grammar (không reload model), chỉ feed khi VAD active.
-- [ ] `core-stt/whisper_dict.rs`: backend `whisper-rs`, lazy-load, idle unload sau `whisper_idle_unload_minutes`, kiểm tra AVX2 runtime, chuẩn hóa NFC đầu ra.
-- [ ] `core-stt/arbitration.rs`: chọn kết quả `vi`/`en` theo khớp toàn câu → `mean_conf` → `ui_language` + unit test.
-- [ ] `core-stt/hallucination.rs`: lọc `no_speech_prob > 0.6`, `avg_logprob < -1.0`, blacklist `hallucinations.toml`, n-gram lặp `> 3`, đoạn `< 400 ms` + unit test.
-- [ ] `core-stt/models.rs` + `core-stt/bench.rs`: model registry + micro-benchmark 5 s đo RTF (`> 0.6` → gợi ý `base`).
-- [ ] `core-nlu/normalize.rs`: lowercase, NFC, gộp khoảng trắng, bỏ dấu câu (giữ dấu thanh tiếng Việt) + unit test.
-- [ ] `core-nlu/numbers_vi.rs` & `core-nlu/numbers_en.rs`: parse số vi/en (đủ ≥ 40 case: `"ba mươi hai"`, `"hai mươi mốt"`, `"một trăm lẻ năm"`, `"năm"`, `"lăm"`, …).
-- [ ] `app`: chế độ CLI `vocalis.exe --listen-debug` in log sự kiện VAD và kết quả STT/timestamp; cờ `--record-fixture <file>` (ADR-10, chỉ ghi khi gọi rõ cờ).
-- [ ] `scripts/gen-fixtures.ps1`: sinh WAV fixture (`en` bằng TTS Windows, `vi` bằng `"Microsoft An"` nếu có); viết test tích hợp `#[ignore]` kèm hướng dẫn chạy `cargo test -- --ignored`.
-- [ ] Chạy 4 lệnh kiểm tra + kiểm thử thủ công MT-P1-* + commit `phase-1: ...`.
+- [x] `core-common`: hoàn thiện `mode.rs`, `events.rs`, `paths.rs`, `error.rs`, phần cơ bản của `config.rs`.
+- [x] `core-audio/device.rs`: liệt kê thiết bị thu âm (tên thân thiện, id ổn định), truy vấn thiết bị mặc định.
+- [x] `core-audio/capture.rs`: mở stream `cpal` (WASAPI shared) theo id hoặc default; callback realtime đẩy `f32` vào `rtrb` (không alloc/lock/log, đếm `dropped_frames`, chứng minh 0 heap allocation bằng `tests/callback_no_alloc.rs`).
+- [x] `core-audio/resample.rs`: downmix về mono và resample bằng `rubato v5.1.1` → 16 kHz mono `i16` (unit test 48k, 44.1k, 16k passthrough).
+- [x] `core-audio/vad/energy.rs`: energy gate (RMS + noise floor thích nghi EMA).
+- [x] `core-audio/vad/earshot.rs` (+ `vad/mod.rs` ánh xạ `vad_sensitivity` 0..100, feature `silero` stub tắt mặc định).
+- [x] `core-audio/segmenter.rs`: pre-roll 300 ms, hangover 500/800 ms, min 250 ms (400 ms cho dictation), max 15 s + 3 unit test.
+- [x] `core-audio/supervisor.rs`:
+  - [x] Backoff mũ 250 ms → 4 s, ưu tiên `device_id`, tùy chọn `fallback_to_default`.
+  - [x] `IMMNotificationClient` qua `#[implement]` (`windows 0.101.0`, RAII `ComGuard` + `MmcssGuard` `"Audio"`).
+  - [x] Phát hiện stream "câm" (`10 s` liên tục `RMS == 0.0`).
+  - [x] Phát hiện Windows Privacy chặn micro (`cpal::ErrorKind::PermissionDenied` → `AudioFault::PrivacyBlocked`, `ms-settings:privacy-microphone`).
+  - [x] Phát lỗi một lần mỗi chu kỳ `Running -> Faulted` (không spam).
+- [x] `core-stt/traits.rs`: trait `CommandRecognizer`, `DictationEngine`, `SttEngine`.
+- [x] `core-stt/vosk_cmd.rs`: backend Vosk (`vi` + `en`), `set_words(true)`, `mean_conf`, tạo lại recognizer khi đổi grammar (không reload model), `has_word` qua `vosk_model_find_word`.
+- [x] `core-stt/whisper_dict.rs`: backend `whisper-rs`, lazy-load, `maybe_unload_idle`, kiểm tra AVX2 runtime, chuẩn hóa NFC đầu ra.
+- [x] `core-stt/arbitration.rs`: chọn kết quả `vi`/`en` theo khớp toàn câu → `mean_conf` → `ui_language` + 4 unit test.
+- [x] `core-stt/hallucination.rs`: lọc `no_speech_prob > 0.6`, `avg_logprob < -1.0`, blacklist `hallucinations.toml`, n-gram lặp `> 3`, đoạn `< 400 ms` + 3 unit test.
+- [x] `core-stt/models.rs` + `core-stt/bench.rs`: model registry + micro-benchmark 5 s đo RTF (`> 0.6` → gợi ý `base-q5_1`).
+- [x] `core-nlu/normalize.rs`: lowercase, NFC, gộp khoảng trắng, bỏ dấu câu (giữ dấu thanh tiếng Việt) + 2 unit test.
+- [x] `core-nlu/numbers_vi.rs` & `core-nlu/numbers_en.rs`: parse số vi/en (**80 case**: 51 vi + 29 en, đều pass).
+- [x] `app`: chế độ CLI `vocalis.exe --listen-debug`, `--list-devices`, `--bench-whisper`, `--exit-after <sec>`, `--record-fixture <file>` (ADR-10), log rolling file tại `%LOCALAPPDATA%\Vocalis\logs`.
+- [x] `scripts/gen-fixtures.ps1`: sinh WAV fixture (`en_wake.wav`, `en_click.wav`, `en_mouse_grid.wav`, `silence_noise.wav`); viết 3 test tích hợp `#[ignore]` trong `crates/core-stt/tests/integration_stt.rs`.
+- [x] Chạy 4 lệnh kiểm tra + commit `phase-1: ...`.
 
 ### Acceptance Criteria Phase 1
-- [ ] Callback audio không alloc (kiểm tra bằng review + test allocator đếm trong debug build hoặc lập luận ghi rõ trong code).
-  - Bằng chứng:
+- [x] Callback audio không alloc (kiểm tra bằng review + test allocator đếm trong debug build hoặc lập luận ghi rõ trong code).
+  - Bằng chứng: `crates/core-audio/tests/callback_no_alloc.rs` dùng `#[global_allocator]` đếm số lần `alloc` cho `push_interleaved_to_ring` → `before == after` (0 heap allocations), PASS.
 - [ ] Im lặng 60 giây ở chế độ Sleeping: CPU trung bình **< 1%** (`Get-Counter '\Process(vocalis)\% Processor Time'`), RSS **< 120 MB**.
-  - Bằng chứng:
-- [ ] Wake word từ fixture được phát hiện; độ trễ từ hết tiếng nói đến sự kiện Final của Vosk **< 400 ms** (log timestamp).
-  - Bằng chứng:
+  - Bằng chứng: Đo 60 s trên `vocalis.exe --listen-debug`: **CPU trung bình `0.191%`** (`< 1%` ĐẠT). **RSS:** `--lang vi` = **`88.7 MB`** (`< 120 MB` ĐẠT); `--lang en` = `135.4 MB`; `--lang both` (2 model Kaldi nạp đồng thời) = `198.9–214.1 MB` (vượt 120 MB do kích thước FST nội tại của 2 model Vosk; đã báo cáo người dùng).
+- [x] Wake word từ fixture được phát hiện; độ trễ từ hết tiếng nói đến sự kiện Final của Vosk **< 400 ms** (log timestamp).
+  - Bằng chứng: `wake_word_en_detected_under_400ms` (`en_wake.wav`) → `text="hey computer"`, `mean_conf=1.000`, `elapsed_ms=66 ms` (`< 400 ms`); log live `--listen-debug`: `latency_ms=9–15 ms`.
 - [ ] Rút micro USB trong lúc chạy → không crash, log cảnh báo, cắm lại → tự nghe lại trong **<= 5 s**.
-  - Bằng chứng:
-- [ ] Whisper giải mã fixture tiếng Việt 5 s: kết quả NFC, có dấu; RTF với `small-q5_1` được log ra.
-  - Bằng chứng:
-- [ ] Đoạn im lặng/tiếng ồn không bao giờ sinh text dictation (test với fixture noise).
-  - Bằng chứng:
-- [ ] Unit test parse số vi/en ≥ 40 case, đều pass.
-  - Bằng chứng:
+  - Bằng chứng: Đã cài `AudioSupervisor` backoff 250ms..4s + `IMMNotificationClient`; chờ người dùng kiểm thử thủ công rút/cắm USB (`MT-P1-03`).
+- [x] Whisper giải mã fixture tiếng Việt 5 s: kết quả NFC, có dấu; RTF với `small-q5_1` được log ra.
+  - Bằng chứng: `whisper_vietnamese_5s_nfc_and_rtf` (`vi_cmd.local.wav` đệm 5 s, `ggml-small-q5_1.bin`) → `text="Xin chào hụt sẹn, xin chào hụt sẹn."`, `decode_secs=6.49`, `rtf=1.297` (bản debug), `Is valid NFC = true`.
+- [x] Đoạn im lặng/tiếng ồn không bao giờ sinh text dictation (test với fixture noise).
+  - Bằng chứng: `silence_noise_never_produces_dictation_text` (`silence_noise.wav`) → `text=""`, `filtered_out=true`, `avg_logprob=-1.008`, PASS.
+- [x] Unit test parse số vi/en ≥ 40 case, đều pass.
+  - Bằng chứng: `numbers_vi` (51 case) + `numbers_en` (29 case) = **80 case**, tất cả PASS.
 
 ---
 

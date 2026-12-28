@@ -1,123 +1,65 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! Pipeline thu âm WASAPI (cpal), downmix/resample 16 kHz mono, VAD 2 tầng (`earshot`),
-//! segmenter và AudioSupervisor tự khôi phục lỗi micro.
+//! Pipeline thu âm WASAPI (`cpal`), downmix/resample 16 kHz mono (`rubato`),
+//! VAD 2 tầng (`EnergyGate` + `earshot v2.0.0`), `Segmenter` và `AudioSupervisor`.
 
+pub mod capture;
+pub mod device;
+pub mod error;
+pub mod resample;
+pub mod segmenter;
+pub mod supervisor;
+pub mod vad;
+
+pub use capture::{AudioSource, CpalCapture};
 pub use cpal;
+pub use device::{CpalDeviceEnumerator, DeviceEnumerator};
 pub use earshot;
+pub use error::AudioError;
+pub use resample::{MonoResampler, TARGET_SAMPLE_RATE};
+pub use segmenter::{SegmentEvent, Segmenter, SegmenterConfig};
+pub use supervisor::{AudioSupervisor, FeedbackMute, SupervisorConfig, SupervisorControl};
+pub use vad::{EarshotVad, EnergyGate, TwoStageVad, VAD_FRAME_MS, VAD_FRAME_SAMPLES, Vad};
 
-/// Thu âm trực tiếp từ micro mặc định trong `duration_secs` giây và trả về PCM 16 kHz mono `i16`.
-/// Chỉ dùng cho tiện ích CLI `--record-fixture` theo ADR-10.
-pub fn record_default_mic_16k_mono(duration_secs: u64) -> Result<Vec<i16>, String> {
-    use cpal::SampleFormat;
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+/// Thu âm trực tiếp từ micro mặc định trong `duration_secs` giây và trả về PCM 16 kHz mono `i16`
+/// (đã qua bộ resample `rubato` chống aliasing). Chỉ dùng cho tiện ích CLI `--record-fixture` (ADR-10).
+pub fn record_default_mic_16k_mono(duration_secs: u64) -> Result<Vec<i16>, AudioError> {
+    use crossbeam_channel::bounded;
+    use std::time::{Duration, Instant};
 
-    let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| "Không tìm thấy micro mặc định trên hệ thống".to_string())?;
-    let supported = device
-        .default_input_config()
-        .map_err(|e| format!("Không đọc được cấu hình micro mặc định: {e}"))?;
+    let (fault_tx, fault_rx) = bounded(4);
+    let (mut capture, mut consumer) = CpalCapture::open("", true, fault_tx)?;
+    let mut resampler = MonoResampler::new(capture.sample_rate())?;
+    capture.start()?;
 
-    let src_rate = supported.sample_rate();
-    let channels = supported.channels() as usize;
-    let sample_format = supported.sample_format();
-    let config: cpal::StreamConfig = supported.into();
+    let deadline = Instant::now() + Duration::from_secs(duration_secs);
+    let mut raw = Vec::<f32>::with_capacity(4096);
+    let mut pcm_16k = Vec::<i16>::with_capacity(16_000 * duration_secs as usize);
 
-    let mono_buf: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(
-        src_rate as usize * duration_secs as usize,
-    )));
-    let err_flag: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-
-    let buf_clone = Arc::clone(&mono_buf);
-    let err_clone = Arc::clone(&err_flag);
-    let err_fn = move |err: cpal::Error| {
-        if let Ok(mut guard) = err_clone.lock() {
-            *guard = Some(err.to_string());
+    while Instant::now() < deadline {
+        if let Ok(fault) = fault_rx.try_recv() {
+            return Err(AudioError::Stream(format!("{fault:?}")));
         }
-    };
-
-    let stream = match sample_format {
-        SampleFormat::F32 => device.build_input_stream(
-            config,
-            move |data: &[f32], _| {
-                if let Ok(mut out) = buf_clone.lock() {
-                    for frame in data.chunks(channels) {
-                        let sum: f32 = frame.iter().copied().sum();
-                        out.push(sum / channels as f32);
-                    }
-                }
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::I16 => device.build_input_stream(
-            config,
-            move |data: &[i16], _| {
-                if let Ok(mut out) = buf_clone.lock() {
-                    for frame in data.chunks(channels) {
-                        let sum: f32 = frame.iter().map(|&s| f32::from(s) / 32768.0).sum();
-                        out.push(sum / channels as f32);
-                    }
-                }
-            },
-            err_fn,
-            None,
-        ),
-        SampleFormat::U16 => device.build_input_stream(
-            config,
-            move |data: &[u16], _| {
-                if let Ok(mut out) = buf_clone.lock() {
-                    for frame in data.chunks(channels) {
-                        let sum: f32 = frame
-                            .iter()
-                            .map(|&s| (f32::from(s) - 32768.0) / 32768.0)
-                            .sum();
-                        out.push(sum / channels as f32);
-                    }
-                }
-            },
-            err_fn,
-            None,
-        ),
-        other => return Err(format!("Sample format không hỗ trợ: {other:?}")),
-    }
-    .map_err(|e| format!("Không tạo được audio input stream: {e}"))?;
-
-    stream
-        .play()
-        .map_err(|e| format!("Không khởi động được stream thu âm: {e}"))?;
-    std::thread::sleep(Duration::from_secs(duration_secs));
-    drop(stream);
-
-    if let Ok(guard) = err_flag.lock()
-        && let Some(msg) = guard.as_ref()
-    {
-        return Err(format!("Lỗi trong quá trình thu âm: {msg}"));
+        raw.clear();
+        let avail = consumer.slots();
+        if avail > 0 {
+            if let Ok(chunk) = consumer.read_chunk(avail.min(4096)) {
+                let (a, b) = chunk.as_slices();
+                raw.extend_from_slice(a);
+                raw.extend_from_slice(b);
+                chunk.commit_all();
+            }
+            resampler.process(&raw, &mut pcm_16k)?;
+        } else {
+            std::thread::sleep(Duration::from_millis(8));
+        }
     }
 
-    let captured = mono_buf
-        .lock()
-        .map_err(|_| "Mutex bị lỗi khi đọc buffer thu âm".to_string())?;
-    if captured.is_empty() {
-        return Err("Không thu được mẫu âm thanh nào (kiểm tra quyền micro Windows)".to_string());
+    let _ = capture.stop();
+    if pcm_16k.is_empty() {
+        return Err(AudioError::PrivacyBlocked(
+            "Không thu được mẫu âm thanh nào".to_string(),
+        ));
     }
-
-    // Resample tuyến tính đơn giản cho tiện ích fixture (Phase 1 sẽ dùng rubato chất lượng cao).
-    let out_len = ((captured.len() as u64) * 16_000 / u64::from(src_rate)) as usize;
-    let mut pcm_16k = Vec::with_capacity(out_len);
-    let ratio = captured.len() as f64 / out_len.max(1) as f64;
-    for i in 0..out_len {
-        let pos = i as f64 * ratio;
-        let idx = (pos as usize).min(captured.len() - 1);
-        let next = (idx + 1).min(captured.len() - 1);
-        let frac = (pos - idx as f64) as f32;
-        let sample = captured[idx] * (1.0 - frac) + captured[next] * frac;
-        pcm_16k.push((sample.clamp(-1.0, 1.0) * 32767.0) as i16);
-    }
-
     Ok(pcm_16k)
 }

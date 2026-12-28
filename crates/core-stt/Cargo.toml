@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+core-common.workspace = true
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2.0.24"
+toml = "1.2.3"
+tracing = "0.1.45"
 unicode-normalization = "0.1.26"
 vosk = "0.3.1"
 whisper-rs = "0.16.0"

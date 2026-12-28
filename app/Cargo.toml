@@ -10,9 +10,17 @@ name = "vocalis"
 path = "src/main.rs"
 
 [dependencies]
+core-common.workspace = true
 core-audio.workspace = true
+core-stt.workspace = true
+core-nlu.workspace = true
 anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+crossbeam-channel = "0.5.17"
 hound = "3.5.1"
+tracing = "0.1.45"
+tracing-appender = "0.2.6"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [lints]
 workspace = true

@@ -1,0 +1,259 @@
+use std::path::PathBuf;
+use std::sync::Once;
+use std::time::{Duration, Instant};
+
+use core_common::LangChoice;
+use tracing::{debug, info};
+use unicode_normalization::UnicodeNormalization;
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
+    convert_integer_to_float_audio,
+};
+
+use crate::error::SttError;
+use crate::hallucination::{HallucinationConfig, HallucinationFilter};
+use crate::traits::{DictationEngine, DictationResult};
+
+static WHISPER_LOG_INIT: Once = Once::new();
+
+/// Cấu hình cho `WhisperDictationEngine`.
+#[derive(Debug, Clone)]
+pub struct WhisperConfig {
+    pub model_path: PathBuf,
+    /// `0` = tự động `min(số lõi vật lý, 4)`.
+    pub threads: usize,
+    pub initial_prompt: String,
+    pub idle_unload_minutes: u64,
+    pub hallucination: HallucinationConfig,
+}
+
+/// Engine đọc chính tả bằng `whisper-rs` (lazy-load, tự unload khi idle, kiểm tra AVX2 runtime).
+pub struct WhisperDictationEngine {
+    cfg: WhisperConfig,
+    filter: HallucinationFilter,
+    ctx: Option<WhisperContext>,
+    last_used: Option<Instant>,
+    pcm_f32_buf: Vec<f32>,
+}
+
+impl WhisperDictationEngine {
+    #[must_use]
+    pub fn new(cfg: WhisperConfig) -> Self {
+        let filter = HallucinationFilter::new(cfg.hallucination.clone());
+        Self {
+            cfg,
+            filter,
+            ctx: None,
+            last_used: None,
+            pcm_f32_buf: Vec::new(),
+        }
+    }
+
+    /// Kiểm tra CPU có tập lệnh AVX2 hay không trước khi gọi `whisper.cpp`.
+    pub fn check_cpu_support() -> Result<(), SttError> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if !std::is_x86_feature_detected!("avx2") {
+            return Err(SttError::CpuMissingAvx2);
+        }
+        Ok(())
+    }
+
+    /// Tự động giải phóng model khỏi RAM nếu quá `idle_unload_minutes`.
+    pub fn maybe_unload_idle(&mut self) -> bool {
+        if self.ctx.is_none() || self.cfg.idle_unload_minutes == 0 {
+            return false;
+        }
+        let limit = Duration::from_secs(self.cfg.idle_unload_minutes * 60);
+        if self.last_used.is_some_and(|t| t.elapsed() >= limit) {
+            self.unload();
+            return true;
+        }
+        false
+    }
+
+    fn effective_threads(&self) -> i32 {
+        if self.cfg.threads > 0 {
+            return self.cfg.threads.min(16) as i32;
+        }
+        std::thread::available_parallelism()
+            .map(|n| n.get().min(4) as i32)
+            .unwrap_or(4)
+    }
+}
+
+impl DictationEngine for WhisperDictationEngine {
+    fn load(&mut self) -> Result<(), SttError> {
+        if self.ctx.is_some() {
+            return Ok(());
+        }
+        Self::check_cpu_support()?;
+
+        if !self.cfg.model_path.exists() {
+            return Err(SttError::ModelLoad {
+                path: self.cfg.model_path.clone(),
+            });
+        }
+
+        WHISPER_LOG_INIT.call_once(|| {
+            whisper_rs::install_logging_hooks();
+        });
+
+        let t0 = Instant::now();
+        let ctx = WhisperContext::new_with_params(
+            &self.cfg.model_path,
+            WhisperContextParameters::default(),
+        )
+        .map_err(|e| SttError::Whisper(e.to_string()))?;
+
+        info!(
+            path = %self.cfg.model_path.display(),
+            elapsed_ms = t0.elapsed().as_millis(),
+            "Loaded Whisper model"
+        );
+        self.ctx = Some(ctx);
+        self.last_used = Some(Instant::now());
+        Ok(())
+    }
+
+    fn unload(&mut self) {
+        if self.ctx.take().is_some() {
+            self.pcm_f32_buf.clear();
+            self.pcm_f32_buf.shrink_to_fit();
+            info!("Unloaded idle Whisper model to free RAM");
+        }
+        self.last_used = None;
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.ctx.is_some()
+    }
+
+    fn idle_elapsed(&self) -> Option<Duration> {
+        self.last_used.map(|t| t.elapsed())
+    }
+
+    fn transcribe(
+        &mut self,
+        pcm_i16: &[i16],
+        lang: LangChoice,
+    ) -> Result<DictationResult, SttError> {
+        let audio_ms = ((pcm_i16.len() as u64) * 1000 / 16_000) as u32;
+        let audio_secs = pcm_i16.len() as f32 / 16_000.0;
+
+        // Lọc sớm đoạn quá ngắn (< 400 ms) trước cả khi lazy-load hoặc giải mã.
+        if audio_ms < self.cfg.hallucination.min_audio_ms {
+            return Ok(DictationResult {
+                text: String::new(),
+                no_speech_prob: 1.0,
+                avg_logprob: -10.0,
+                audio_secs,
+                decode_secs: 0.0,
+                filtered_out: true,
+            });
+        }
+
+        // Lazy-load model ở lần đầu sử dụng.
+        if self.ctx.is_none() {
+            self.load()?;
+        }
+
+        self.pcm_f32_buf.resize(pcm_i16.len(), 0.0);
+        convert_integer_to_float_audio(pcm_i16, &mut self.pcm_f32_buf)
+            .map_err(|e| SttError::Whisper(e.to_string()))?;
+
+        let ctx = self.ctx.as_ref().ok_or(SttError::WhisperNotLoaded)?;
+        let mut state = ctx
+            .create_state()
+            .map_err(|e| SttError::Whisper(e.to_string()))?;
+
+        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        params.set_n_threads(self.effective_threads());
+        params.set_language(lang.whisper_code());
+        params.set_no_context(true);
+        params.set_single_segment(audio_ms <= 15_000);
+        params.set_temperature(0.0);
+        params.set_suppress_blank(true);
+        params.set_suppress_nst(true);
+        params.set_print_special(false);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_timestamps(false);
+        if !self.cfg.initial_prompt.trim().is_empty() {
+            params.set_initial_prompt(self.cfg.initial_prompt.trim());
+        }
+
+        let t0 = Instant::now();
+        state
+            .full(params, &self.pcm_f32_buf)
+            .map_err(|e| SttError::Whisper(e.to_string()))?;
+        let decode_secs = t0.elapsed().as_secs_f32();
+        self.last_used = Some(Instant::now());
+
+        let token_eot = ctx.token_eot();
+        let mut raw_text = String::new();
+        let mut max_no_speech = 0.0_f32;
+        let mut sum_logprob = 0.0_f32;
+        let mut token_count = 0usize;
+
+        for seg in state.as_iter() {
+            max_no_speech = max_no_speech.max(seg.no_speech_probability());
+            if let Ok(s) = seg.to_str_lossy() {
+                raw_text.push_str(&s);
+            }
+            for ti in 0..seg.n_tokens() {
+                if let Some(tok) = seg.get_token(ti) {
+                    let td = tok.token_data();
+                    // Chỉ tính logprob cho các token văn bản thường (nhỏ hơn token EOT/special).
+                    if td.id < token_eot {
+                        sum_logprob += td.plog;
+                        token_count += 1;
+                    }
+                }
+            }
+        }
+
+        let avg_logprob = if token_count > 0 {
+            sum_logprob / token_count as f32
+        } else {
+            -10.0
+        };
+
+        let raw_nfc: String = raw_text.trim().nfc().collect();
+        match self
+            .filter
+            .accept(audio_ms, &raw_nfc, max_no_speech, avg_logprob)
+        {
+            Some(clean) => {
+                debug!(
+                    audio_secs,
+                    decode_secs, max_no_speech, avg_logprob, "Whisper accepted dictation segment"
+                );
+                Ok(DictationResult {
+                    text: clean,
+                    no_speech_prob: max_no_speech,
+                    avg_logprob,
+                    audio_secs,
+                    decode_secs,
+                    filtered_out: false,
+                })
+            }
+            None => {
+                debug!(
+                    audio_secs,
+                    decode_secs,
+                    max_no_speech,
+                    avg_logprob,
+                    "Whisper filtered out hallucination/silence segment"
+                );
+                Ok(DictationResult {
+                    text: String::new(),
+                    no_speech_prob: max_no_speech,
+                    avg_logprob,
+                    audio_secs,
+                    decode_secs,
+                    filtered_out: true,
+                })
+            }
+        }
+    }
+}

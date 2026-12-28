@@ -18,7 +18,10 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+core-common = { path = "crates/core-common" }
 core-audio = { path = "crates/core-audio" }
+core-stt = { path = "crates/core-stt" }
+core-nlu = { path = "crates/core-nlu" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
