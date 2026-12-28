@@ -10,7 +10,9 @@ mod win_raii {
         DeleteDC, DeleteObject, HDC, HGDIOBJ, ReleaseDC, SelectObject,
     };
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-    use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, DestroyMenu, DestroyWindow, HICON, HMENU,
+    };
 
     /// RAII cho `HWND`: gọi `DestroyWindow` trong `Drop` trên chính UI thread sở hữu nó.
     pub struct OwnedHwnd(pub HWND);
@@ -159,6 +161,46 @@ mod win_raii {
             if self.initialized {
                 // SAFETY: Khớp 1-1 với `CoInitializeEx` thành công trên cùng thread.
                 unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    /// RAII cho `HICON`: gọi `DestroyIcon` trong `Drop`.
+    pub struct OwnedHicon(pub HICON);
+
+    impl OwnedHicon {
+        #[must_use]
+        pub fn handle(&self) -> HICON {
+            self.0
+        }
+    }
+
+    impl Drop for OwnedHicon {
+        fn drop(&mut self) {
+            if !self.0.0.is_null() {
+                // SAFETY: `self.0` được tạo bởi `CreateIconFromResourceEx` và sở hữu độc quyền.
+                let _ = unsafe { DestroyIcon(self.0) };
+                self.0 = HICON::default();
+            }
+        }
+    }
+
+    /// RAII cho `HMENU`: gọi `DestroyMenu` trong `Drop`.
+    pub struct OwnedHmenu(pub HMENU);
+
+    impl OwnedHmenu {
+        #[must_use]
+        pub fn handle(&self) -> HMENU {
+            self.0
+        }
+    }
+
+    impl Drop for OwnedHmenu {
+        fn drop(&mut self) {
+            if !self.0.0.is_null() {
+                // SAFETY: `self.0` được tạo bởi `CreatePopupMenu` và chưa gắn làm menu cửa sổ.
+                let _ = unsafe { DestroyMenu(self.0) };
+                self.0 = HMENU::default();
             }
         }
     }

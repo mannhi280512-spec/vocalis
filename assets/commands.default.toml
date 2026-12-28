@@ -449,3 +449,75 @@ phrases.vi = ["di chuyển thanh trạng thái xuống dưới phải"]
 phrases.en = ["move status bar bottom right"]
 modes = ["command"]
 action = { type = "builtin", name = "move_status_bar_bottom_right" }
+
+# === 9. ĐIỀU KHIỂN CỬA SỔ CÀI ĐẶT BẰNG GIỌNG NÓI (Phase 4) ===
+
+[[command]]
+id = "settings.next_page"
+phrases.vi = ["trang tiếp"]
+phrases.en = ["next page"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_next_page" }
+
+[[command]]
+id = "settings.prev_page"
+phrases.vi = ["trang trước"]
+phrases.en = ["previous page"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_prev_page" }
+
+[[command]]
+id = "settings.page_general"
+phrases.vi = ["trang chung"]
+phrases.en = ["general page"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_page_general" }
+
+[[command]]
+id = "settings.page_audio"
+phrases.vi = ["trang âm thanh"]
+phrases.en = ["audio page"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_page_audio" }
+
+[[command]]
+id = "settings.page_language"
+phrases.vi = ["trang ngôn ngữ"]
+phrases.en = ["language page"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_page_language" }
+
+[[command]]
+id = "settings.page_commands"
+phrases.vi = ["trang lệnh"]
+phrases.en = ["commands page"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_page_commands" }
+
+[[command]]
+id = "settings.page_models"
+phrases.vi = ["trang mô hình"]
+phrases.en = ["models page"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_page_models" }
+
+[[command]]
+id = "settings.page_accessibility"
+phrases.vi = ["trang trợ năng"]
+phrases.en = ["accessibility page"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_page_accessibility" }
+
+[[command]]
+id = "settings.save"
+phrases.vi = ["lưu cài đặt"]
+phrases.en = ["save settings"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_save" }
+
+[[command]]
+id = "settings.close"
+phrases.vi = ["đóng cài đặt"]
+phrases.en = ["close settings"]
+modes = ["command"]
+action = { type = "builtin", name = "settings_close" }

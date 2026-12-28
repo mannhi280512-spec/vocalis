@@ -1,4 +1,5 @@
-//! Win32 UI thread duy nhất sở hữu Status Bar, Mouse Grid, Beeper, TTS và message-only window điều phối.
+//! Win32 UI thread duy nhất sở hữu Status Bar, Mouse Grid, System Tray, Beeper, TTS
+//! và cửa sổ điều phối ẩn nhận broadcast (`WM_DISPLAYCHANGE`, `WM_POWERBROADCAST`, `TaskbarCreated`, `WM_HOTKEY`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,18 @@ use crossbeam_channel::{Sender, bounded};
 use crate::error::UiError;
 use crate::grid::render::GridRenderData;
 use crate::status_bar::{OverlayPosition, StatusBarState};
+use crate::tray::TrayAction;
+
+/// Tùy chọn khởi tạo UI thread.
+#[derive(Debug, Clone)]
+pub struct UiSpawnOptions {
+    pub initial_status: StatusBarState,
+    pub beep_enabled: bool,
+    pub tts_enabled: bool,
+    pub feedback_volume: f32,
+    pub enable_tray: bool,
+    pub caretaker_hotkey: String,
+}
 
 /// Lệnh từ Router gửi tới Win32 UI thread.
 #[derive(Debug, Clone)]
@@ -33,6 +46,10 @@ pub enum UiCmd {
         text: String,
         lang: Lang,
     },
+    ShowTrayBalloon {
+        title: String,
+        message: String,
+    },
     UpdateFeedback {
         beep: bool,
         tts: bool,
@@ -44,6 +61,7 @@ pub enum UiCmd {
         high_contrast: bool,
         follow_system_hc: bool,
     },
+    UpdateCaretakerHotkey(String),
     /// Chạy kiểm thử tự động mở/đóng Mouse Grid `cycles` lần trên UI thread để đo rò rỉ GDI & độ trễ.
     RunSelfTest {
         cycles: u32,
@@ -55,6 +73,8 @@ pub enum UiCmd {
 /// Sự kiện từ Win32 UI thread gửi ngược về Router.
 #[derive(Debug, Clone)]
 pub enum UiEvent {
+    TrayAction(TrayAction),
+    CaretakerHotkeyPressed,
     DisplayChanged,
     PowerResumed,
     SessionLocked(bool),
@@ -104,7 +124,7 @@ impl UiOverlayHandle {
 
             let raw = self.msg_hwnd_raw.load(Ordering::Acquire);
             if raw != 0 {
-                // SAFETY: `raw` là HWND message-only window sống suốt vòng đời UI thread;
+                // SAFETY: `raw` là HWND cửa sổ điều phối sống suốt vòng đời UI thread;
                 // `PostMessageW` là hàm an toàn đa luồng của Win32.
                 unsafe {
                     let _ = PostMessageW(
@@ -126,13 +146,7 @@ pub struct UiRuntime {
 }
 
 impl UiRuntime {
-    pub fn spawn(
-        initial_status: StatusBarState,
-        beep_enabled: bool,
-        tts_enabled: bool,
-        feedback_volume: f32,
-        event_tx: Sender<UiEvent>,
-    ) -> Result<Self, UiError> {
+    pub fn spawn(opts: UiSpawnOptions, event_tx: Sender<UiEvent>) -> Result<Self, UiError> {
         let (cmd_tx, cmd_rx) = bounded::<UiCmd>(128);
         let (ready_tx, ready_rx) = bounded::<Result<isize, String>>(1);
         let msg_hwnd_raw = Arc::new(std::sync::atomic::AtomicIsize::new(0));
@@ -145,27 +159,10 @@ impl UiRuntime {
             .name("vocalis-ui-win32".to_string())
             .spawn(move || {
                 #[cfg(windows)]
-                win_ui::run_ui_thread(
-                    initial_status,
-                    beep_enabled,
-                    tts_enabled,
-                    feedback_volume,
-                    cmd_rx,
-                    event_tx,
-                    hwnd_slot,
-                    ready_tx,
-                );
+                win_ui::run_ui_thread(opts, cmd_rx, event_tx, hwnd_slot, ready_tx);
                 #[cfg(not(windows))]
                 {
-                    let _ = (
-                        initial_status,
-                        beep_enabled,
-                        tts_enabled,
-                        feedback_volume,
-                        cmd_rx,
-                        event_tx,
-                        hwnd_slot,
-                    );
+                    let _ = (opts, cmd_rx, event_tx, hwnd_slot);
                     let _ = ready_tx.send(Ok(0));
                 }
                 alive_flag.store(false, Ordering::Release);
@@ -221,6 +218,7 @@ mod win_ui {
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::time::Instant;
 
+    use core_common::{Lang, MicStatus, ModeSummary};
     use crossbeam_channel::{Receiver, Sender};
     use tracing::{debug, error, info};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -230,37 +228,43 @@ mod win_ui {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetMessageW,
-        GetWindowLongPtrW, HWND_MESSAGE, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-        PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_POWERBROADCAST,
-        WM_WTSSESSION_CHANGE, WNDCLASSEXW, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        GetWindowLongPtrW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostQuitMessage,
+        RegisterClassExW, RegisterWindowMessageW, SetWindowLongPtrW, TranslateMessage,
+        WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NCDESTROY,
+        WM_POWERBROADCAST, WM_RBUTTONUP, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+        WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
     };
     use windows::core::w;
 
-    use super::{SelfTestReport, UiCmd, UiEvent, WM_APP_WAKE};
+    use super::{SelfTestReport, UiCmd, UiEvent, UiSpawnOptions, WM_APP_WAKE};
     use crate::dpi::current_gdi_object_count;
     use crate::feedback::{Beeper, TtsEngine};
     use crate::grid::render::{GridOverlayWindow, GridRenderData};
     use crate::grid::{GridMode, GridModel};
     use crate::monitors::{enum_monitors, monitor_for_cursor};
     use crate::raii::{ComStaGuard, OwnedHwnd};
-    use crate::status_bar::{StatusBarState, StatusBarWindow};
+    use crate::status_bar::StatusBarWindow;
+    use crate::tray::{
+        CARETAKER_HOTKEY_ID, TrayAction, TrayController, WM_APP_TRAY, register_caretaker_hotkey,
+        unregister_caretaker_hotkey,
+    };
 
     struct CoordinatorState {
         cmd_rx: Receiver<UiCmd>,
         event_tx: Sender<UiEvent>,
         status_bar: StatusBarWindow,
         grid: GridOverlayWindow,
+        tray: Option<TrayController>,
+        taskbar_created_msg: u32,
+        current_mode: ModeSummary,
+        current_lang: Lang,
+        current_mic: MicStatus,
         beeper: Beeper,
         tts: TtsEngine,
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn run_ui_thread(
-        initial_status: StatusBarState,
-        beep_enabled: bool,
-        tts_enabled: bool,
-        feedback_volume: f32,
+        opts: UiSpawnOptions,
         cmd_rx: Receiver<UiCmd>,
         event_tx: Sender<UiEvent>,
         hwnd_slot: Arc<AtomicIsize>,
@@ -270,8 +274,11 @@ mod win_ui {
 
         let monitors = enum_monitors();
         let primary = monitor_for_cursor(&monitors);
+        let init_mode = opts.initial_status.mode;
+        let init_lang = opts.initial_status.lang;
+        let init_mic = opts.initial_status.mic_status.clone();
 
-        let status_bar = match StatusBarWindow::create(initial_status, primary) {
+        let status_bar = match StatusBarWindow::create(opts.initial_status, primary) {
             Ok(w) => w,
             Err(e) => {
                 let _ = ready_tx.send(Err(e.to_string()));
@@ -286,10 +293,11 @@ mod win_ui {
             }
         };
 
-        let beeper = Beeper::new(beep_enabled, feedback_volume);
-        let tts = TtsEngine::new(tts_enabled, feedback_volume);
+        let beeper = Beeper::new(opts.beep_enabled, opts.feedback_volume);
+        let tts = TtsEngine::new(opts.tts_enabled, opts.feedback_volume);
 
-        // Tạo cửa sổ điều phối message-only nhận WM_APP_WAKE, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WTS session.
+        // Cửa sổ top-level ẩn (không phải HWND_MESSAGE) để nhận đủ broadcast:
+        // TaskbarCreated (Explorer restart), WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_HOTKEY.
         let class_name = w!("VocalisUiCoordinatorClass");
         let Ok(hinst) = (unsafe { GetModuleHandleW(None) }) else {
             let _ = ready_tx.send(Err("GetModuleHandleW failed".to_string()));
@@ -308,18 +316,18 @@ mod win_ui {
             let _ = RegisterClassExW(&wc);
         }
 
-        // SAFETY: Tạo cửa sổ ẩn (không phải HWND_MESSAGE để vẫn nhận được broadcast WM_DISPLAYCHANGE / WM_POWERBROADCAST).
+        // SAFETY: Tạo cửa sổ ẩn top-level (không ShowWindow); `OwnedHwnd` tự `DestroyWindow`.
         let hwnd = match unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                WS_EX_TOOLWINDOW,
                 class_name,
                 w!("Vocalis Coordinator"),
-                WINDOW_STYLE(0),
+                WS_OVERLAPPED,
                 0,
                 0,
                 0,
                 0,
-                Some(HWND_MESSAGE),
+                None,
                 None,
                 Some(hinst.into()),
                 None,
@@ -332,11 +340,34 @@ mod win_ui {
             }
         };
 
+        // SAFETY: Đăng ký message chuẩn `TaskbarCreated` để khôi phục tray icon khi Explorer restart.
+        let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+
+        let tray = if opts.enable_tray {
+            Some(TrayController::create(
+                hwnd.hwnd(),
+                init_mode,
+                init_lang,
+                init_mic.clone(),
+            ))
+        } else {
+            None
+        };
+
+        if !opts.caretaker_hotkey.trim().is_empty() {
+            register_caretaker_hotkey(hwnd.hwnd(), &opts.caretaker_hotkey);
+        }
+
         let state = Box::new(CoordinatorState {
             cmd_rx,
             event_tx,
             status_bar,
             grid,
+            tray,
+            taskbar_created_msg,
+            current_mode: init_mode,
+            current_lang: init_lang,
+            current_mic: init_mic,
             beeper,
             tts,
         });
@@ -358,6 +389,7 @@ mod win_ui {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            unregister_caretaker_hotkey(hwnd.hwnd());
             let _ = WTSUnRegisterSessionNotification(hwnd.hwnd());
         }
 
@@ -372,65 +404,104 @@ mod win_ui {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        let result = catch_unwind(|| match msg {
-            WM_APP_WAKE => {
-                // SAFETY: Xử lý toàn bộ lệnh chờ trên UI thread.
-                unsafe { drain_commands(hwnd) };
-                LRESULT(0)
+        let result = catch_unwind(|| {
+            // Kiểm tra broadcast `TaskbarCreated` trước (ID động do OS cấp).
+            // SAFETY: Đọc `GWLP_USERDATA` gắn trên chính `hwnd` này.
+            let state_ptr =
+                unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut CoordinatorState;
+            if !state_ptr.is_null() {
+                // SAFETY: `state_ptr` sống đến `WM_NCDESTROY` trên chính UI thread này.
+                let st = unsafe { &mut *state_ptr };
+                if st.taskbar_created_msg != 0 && msg == st.taskbar_created_msg {
+                    if let Some(ref mut tray) = st.tray {
+                        tray.on_taskbar_created();
+                    }
+                    return LRESULT(0);
+                }
             }
-            WM_DISPLAYCHANGE | WM_DPICHANGED => {
-                // SAFETY: Cập nhật hình học Status Bar khi đổi màn hình / DPI.
-                unsafe {
-                    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoordinatorState;
-                    if !ptr.is_null() {
-                        let st = &mut *ptr;
+
+            match msg {
+                WM_APP_WAKE => {
+                    // SAFETY: Xử lý toàn bộ lệnh chờ trên UI thread.
+                    unsafe { drain_commands(hwnd) };
+                    LRESULT(0)
+                }
+                WM_APP_TRAY => {
+                    let event_code = (lparam.0 as u32) & 0xFFFF;
+                    if !state_ptr.is_null() {
+                        // SAFETY: `state_ptr` hợp lệ trên UI thread.
+                        let st = unsafe { &mut *state_ptr };
+                        if event_code == WM_RBUTTONUP || event_code == WM_CONTEXTMENU {
+                            if let Some(ref tray) = st.tray
+                                && let Some(action) = tray.show_context_menu()
+                            {
+                                let _ = st.event_tx.try_send(UiEvent::TrayAction(action));
+                            }
+                        } else if event_code == WM_LBUTTONDBLCLK {
+                            let _ = st
+                                .event_tx
+                                .try_send(UiEvent::TrayAction(TrayAction::OpenSettings));
+                        }
+                    }
+                    LRESULT(0)
+                }
+                WM_HOTKEY => {
+                    if wparam.0 as i32 == CARETAKER_HOTKEY_ID && !state_ptr.is_null() {
+                        // SAFETY: `state_ptr` hợp lệ trên UI thread.
+                        let st = unsafe { &mut *state_ptr };
+                        let _ = st.event_tx.try_send(UiEvent::CaretakerHotkeyPressed);
+                    }
+                    LRESULT(0)
+                }
+                WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                    if !state_ptr.is_null() {
+                        // SAFETY: Cập nhật hình học Status Bar khi đổi màn hình / DPI.
+                        let st = unsafe { &mut *state_ptr };
                         let monitors = enum_monitors();
                         let mon = monitor_for_cursor(&monitors);
                         st.status_bar.set_monitor(mon);
                         let _ = st.event_tx.try_send(UiEvent::DisplayChanged);
                     }
+                    LRESULT(0)
                 }
-                LRESULT(0)
-            }
-            WM_POWERBROADCAST => {
-                let ev = wparam.0 as u32;
-                if ev == PBT_APMRESUMEAUTOMATIC || ev == PBT_APMRESUMESUSPEND {
-                    // SAFETY: Thông báo máy vừa thức giấc từ Sleep để khởi động lại audio pipeline.
+                WM_POWERBROADCAST => {
+                    let ev = wparam.0 as u32;
+                    if (ev == PBT_APMRESUMEAUTOMATIC || ev == PBT_APMRESUMESUSPEND)
+                        && !state_ptr.is_null()
+                    {
+                        // SAFETY: Thông báo máy vừa thức giấc từ Sleep để khởi động lại audio pipeline.
+                        let st = unsafe { &mut *state_ptr };
+                        let _ = st.event_tx.try_send(UiEvent::PowerResumed);
+                    }
+                    LRESULT(1)
+                }
+                WM_WTSSESSION_CHANGE => {
+                    let code = wparam.0 as u32;
+                    if (code == WTS_SESSION_LOCK || code == WTS_SESSION_UNLOCK)
+                        && !state_ptr.is_null()
+                    {
+                        let locked = code == WTS_SESSION_LOCK;
+                        // SAFETY: Thông báo khóa/mở khóa phiên tới Router.
+                        let st = unsafe { &mut *state_ptr };
+                        let _ = st.event_tx.try_send(UiEvent::SessionLocked(locked));
+                    }
+                    LRESULT(0)
+                }
+                WM_NCDESTROY => {
+                    // SAFETY: Giải phóng `CoordinatorState` (bao gồm `TrayController` → `NIM_DELETE`)
+                    // đúng một lần khi cửa sổ coordinator bị hủy.
                     unsafe {
-                        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoordinatorState;
+                        let ptr =
+                            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut CoordinatorState;
                         if !ptr.is_null() {
-                            let _ = (*ptr).event_tx.try_send(UiEvent::PowerResumed);
+                            drop(Box::from_raw(ptr));
                         }
+                        DefWindowProcW(hwnd, msg, wparam, lparam)
                     }
                 }
-                LRESULT(1)
+                // SAFETY: Mặc định về `DefWindowProcW`.
+                _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
             }
-            WM_WTSSESSION_CHANGE => {
-                let code = wparam.0 as u32;
-                if code == WTS_SESSION_LOCK || code == WTS_SESSION_UNLOCK {
-                    let locked = code == WTS_SESSION_LOCK;
-                    // SAFETY: Thông báo khóa/mở khóa phiên tới Router.
-                    unsafe {
-                        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CoordinatorState;
-                        if !ptr.is_null() {
-                            let _ = (*ptr).event_tx.try_send(UiEvent::SessionLocked(locked));
-                        }
-                    }
-                }
-                LRESULT(0)
-            }
-            WM_NCDESTROY => {
-                // SAFETY: Giải phóng `CoordinatorState` đúng một lần khi cửa sổ coordinator bị hủy.
-                unsafe {
-                    let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut CoordinatorState;
-                    if !ptr.is_null() {
-                        drop(Box::from_raw(ptr));
-                    }
-                    DefWindowProcW(hwnd, msg, wparam, lparam)
-                }
-            }
-            // SAFETY: Mặc định về `DefWindowProcW`.
-            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         });
 
         match result {
@@ -455,6 +526,8 @@ mod win_ui {
         while let Ok(cmd) = st.cmd_rx.try_recv() {
             match cmd {
                 UiCmd::SetMode { mode, lang } => {
+                    st.current_mode = mode;
+                    st.current_lang = lang;
                     st.status_bar.update(
                         |s| {
                             s.mode = mode;
@@ -463,6 +536,9 @@ mod win_ui {
                         },
                         false,
                     );
+                    if let Some(ref mut tray) = st.tray {
+                        tray.update_state(st.current_mode, st.current_lang, st.current_mic.clone());
+                    }
                 }
                 UiCmd::SetPartial(text) => {
                     st.status_bar.update(|s| s.partial = text, false);
@@ -477,7 +553,11 @@ mod win_ui {
                     );
                 }
                 UiCmd::SetMicStatus(status) => {
+                    st.current_mic = status.clone();
                     st.status_bar.update(|s| s.mic_status = status, false);
+                    if let Some(ref mut tray) = st.tray {
+                        tray.update_state(st.current_mode, st.current_lang, st.current_mic.clone());
+                    }
                 }
                 UiCmd::MoveStatusBar(pos) => {
                     st.status_bar.update(|s| s.position = pos, false);
@@ -500,11 +580,15 @@ mod win_ui {
                     if let Some(est_ms) = st.tts.speak(&text, lang) {
                         let _ = st.event_tx.try_send(UiEvent::FeedbackMutedForMs(est_ms));
                     } else {
-                        // Thiếu giọng vi-VN hoặc TTS tắt -> tự fallback beep.
                         let dur = st.beeper.play(core_common::BeepKind::Unknown);
                         if dur > 0 {
                             let _ = st.event_tx.try_send(UiEvent::FeedbackMutedForMs(dur));
                         }
+                    }
+                }
+                UiCmd::ShowTrayBalloon { title, message } => {
+                    if let Some(ref tray) = st.tray {
+                        tray.show_balloon(&title, &message);
                     }
                 }
                 UiCmd::UpdateFeedback { beep, tts, volume } => {
@@ -527,6 +611,9 @@ mod win_ui {
                         false,
                     );
                 }
+                UiCmd::UpdateCaretakerHotkey(spec) => {
+                    register_caretaker_hotkey(hwnd, &spec);
+                }
                 UiCmd::RunSelfTest { cycles, reply } => {
                     let monitors = enum_monitors();
                     let mon = monitor_for_cursor(&monitors);
@@ -538,7 +625,6 @@ mod win_ui {
                         true,
                     );
 
-                    // Làm ấm 1 lần trước khi đo baseline GDI (tạo cache ban đầu của Windows nếu có).
                     st.grid.show(data.clone());
                     st.grid.hide();
                     let gdi_before = current_gdi_object_count();

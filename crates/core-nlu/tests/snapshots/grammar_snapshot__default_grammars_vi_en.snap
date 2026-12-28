@@ -6,7 +6,7 @@ expression: report
 máy tính ơi
 [unk]
 
-=== Vi / Command (122 entries) ===
+=== Vi / Command (132 entries) ===
 bấm
 bắt đầu gõ
 chuyển cửa sổ
@@ -59,6 +59,7 @@ lên năm
 lên sáu
 lên tám
 lưu
+lưu cài đặt
 lưới chuột
 lặp lại
 lặp lại ba lần
@@ -99,6 +100,14 @@ thu nhỏ
 thả chuột
 tiếng anh
 tiếng việt
+trang chung
+trang lệnh
+trang mô hình
+trang ngôn ngữ
+trang tiếp
+trang trước
+trang trợ năng
+trang âm thanh
 trái
 trái ba
 trái bảy
@@ -126,6 +135,7 @@ xóa
 xóa câu vừa rồi
 xóa từ
 đi ngủ
+đóng cài đặt
 đóng cửa sổ
 đọc trạng thái
 [unk]
@@ -187,10 +197,14 @@ nhả phím
 hey computer
 [unk]
 
-=== En / Command (119 entries) ===
+=== En / Command (129 entries) ===
+accessibility page
+audio page
 cancel
 click
+close settings
 close window
+commands page
 copy
 cut
 delete
@@ -210,7 +224,9 @@ down two
 english
 enter
 escape
+general page
 go to sleep
+language page
 left
 left eight
 left five
@@ -224,6 +240,7 @@ left three
 left two
 maximize
 minimize
+models page
 mouse down
 mouse grid
 mouse up
@@ -231,10 +248,12 @@ move status bar bottom left
 move status bar bottom right
 move status bar top left
 move status bar top right
+next page
 open notepad
 open settings
 open start
 paste
+previous page
 read status
 redo
 release keys
@@ -262,6 +281,7 @@ right ten
 right three
 right two
 save
+save settings
 scratch that
 scroll down
 scroll down eight

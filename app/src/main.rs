@@ -2,8 +2,11 @@
 
 //! Vocalis composition root (`vocalis.exe`).
 
+mod autostart;
 mod config_mgr;
+mod ipc_server;
 mod orchestrator;
+mod single_instance;
 mod state_machine;
 
 use std::path::{Path, PathBuf};
@@ -140,14 +143,41 @@ fn main() -> Result<()> {
         return cmd_listen_debug(&paths, cli.lang, cli.exit_after);
     }
 
-    orchestrator::run_engine(&paths, cli.exit_after)
+    let user_sid = ipc_server::current_user_sid();
+    let _instance_guard = match single_instance::SingleInstanceGuard::acquire(&user_sid) {
+        Ok(Some(g)) => g,
+        Ok(None) => {
+            info!("Another Vocalis instance is already running; sending OpenSettings over IPC");
+            if let Err(err) = ipc_server::notify_running_instance_open_settings(&user_sid) {
+                warn!(error = %err, "Failed to notify running instance to open Settings");
+            }
+            return Ok(());
+        }
+        Err(err) => {
+            warn!(error = %err, "SingleInstanceGuard failed; continuing startup");
+            // Tiếp tục khởi chạy thay vì kẹt người dùng.
+            return orchestrator::run_engine(&paths, cli.exit_after, &user_sid);
+        }
+    };
+
+    orchestrator::run_engine(&paths, cli.exit_after, &user_sid)
 }
 
 fn cmd_selftest() -> Result<()> {
-    use ui_overlay::{StatusBarState, UiCmd, UiRuntime};
+    use ui_overlay::{StatusBarState, UiCmd, UiRuntime, UiSpawnOptions};
 
     let (ev_tx, _ev_rx) = bounded(16);
-    let runtime = UiRuntime::spawn(StatusBarState::default(), false, false, 0.0, ev_tx)?;
+    let runtime = UiRuntime::spawn(
+        UiSpawnOptions {
+            initial_status: StatusBarState::default(),
+            beep_enabled: false,
+            tts_enabled: false,
+            feedback_volume: 0.0,
+            enable_tray: false,
+            caretaker_hotkey: String::new(),
+        },
+        ev_tx,
+    )?;
     let (reply_tx, reply_rx) = bounded(1);
     runtime.handle().send(UiCmd::RunSelfTest {
         cycles: 200,

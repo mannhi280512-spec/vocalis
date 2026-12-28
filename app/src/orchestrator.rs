@@ -1,15 +1,19 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use core_audio::{
-    AudioSupervisor, FeedbackMute, SegmenterConfig, SupervisorConfig, SupervisorControl,
+    AudioSupervisor, CpalDeviceEnumerator, DeviceEnumerator, FeedbackMute, SegmenterConfig,
+    SupervisorConfig, SupervisorControl,
 };
 use core_common::{
-    AudioEvent, AudioFault, BeepKind, Lang, LangChoice, MicStatus, ModeSummary, Settings,
-    TargetMode, VocalisPaths,
+    AudioEvent, AudioFault, BeepKind, BenchmarkDto, DeviceDto, EngineStatusDto, IpcCommand,
+    IpcEvent, IpcResponse, Lang, LangChoice, MicStatus, ModeSummary, ReloadConfigDto, Settings,
+    SettingsNavAction, TargetMode, TestCommandDto, VocalisPaths,
 };
 use core_input::{
     Action, BuiltinCmd, ExecOutcome, ExecutorConfig, GridOp, InjectStrategy, MouseButton,
@@ -21,26 +25,37 @@ use core_nlu::{
 };
 use core_stt::{
     ArbitrationDecision, CommandFinal, CommandRecognizer, DictationEngine, ModelsManifest,
-    VoskCommandRecognizer, WhisperConfig, WhisperDictationEngine, arbitrate,
+    VoskCommandRecognizer, WhisperConfig, WhisperDictationEngine, arbitrate, benchmark_whisper,
 };
 use crossbeam_channel::{Receiver, Sender, bounded, select, tick};
 use tracing::{error, info, warn};
 use ui_overlay::grid::render::GridRenderData;
 use ui_overlay::{
-    GridMode, GridModel, MonitorInfo, OverlayPosition, StatusBarState, UiCmd, UiEvent,
-    UiOverlayHandle, UiRuntime, enum_monitors, monitor_for_cursor,
+    GridMode, GridModel, MonitorInfo, OverlayPosition, StatusBarState, TrayAction, UiCmd, UiEvent,
+    UiOverlayHandle, UiRuntime, UiSpawnOptions, enum_monitors, monitor_for_cursor,
 };
 
+use crate::autostart;
 use crate::config_mgr::{
     ConfigBundle, load_initial_or_recover, start_config_watcher, try_load_bundle,
 };
+use crate::ipc_server::{IpcBroadcaster, IpcEnvelope, start_ipc_server};
 use crate::state_machine::{ModeStateMachine, SmEffect};
 
 enum CmdSttMsg {
     Frames(Arc<[i16]>),
     Finalize(Instant),
     Reset,
-    UpdateGrammars { vi: Vec<String>, en: Vec<String> },
+    UpdateGrammars {
+        vi: Vec<String>,
+        en: Vec<String>,
+    },
+    SetFreeForm(Lang),
+    CheckOov {
+        lang: Lang,
+        phrase: String,
+        reply: Sender<Vec<String>>,
+    },
     Shutdown,
 }
 
@@ -69,6 +84,13 @@ enum ExecMsg {
     ReleaseKeys,
     UpdateConfig(ExecutorConfig),
     Shutdown,
+}
+
+struct LearnSession {
+    command_id: String,
+    lang: Lang,
+    reps: u8,
+    samples: Vec<String>,
 }
 
 struct GridSession {
@@ -119,9 +141,9 @@ fn build_executor_config(settings: &Settings) -> ExecutorConfig {
     }
 }
 
-/// Khởi chạy toàn bộ runtime Vocalis (Phase 3: Audio + Vosk + Whisper + Router + InputExecutor + Win32 Overlay/Grid/StatusBar + TTS/Beep + Hot-reload).
-pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
-    let mut bundle: ConfigBundle = load_initial_or_recover(paths);
+/// Khởi chạy toàn bộ pipeline đa luồng Vocalis (Audio -> Vosk/Whisper -> Router -> Win32 UI + Tray + IPC -> Input).
+pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str) -> Result<()> {
+    let mut bundle = load_initial_or_recover(paths);
     for issue in &bundle.issues {
         warn!(?issue, "Command validation warning");
     }
@@ -130,19 +152,24 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
         bundle.commands.clone(),
         bundle.settings.recognition.fuzzy_threshold,
     );
+    let mut dictation_post = DictationPostProcessor::new(bundle.settings.dictation.auto_capitalize);
     let mut sm = ModeStateMachine::new(
         bundle.settings.dictation.language,
         bundle.settings.general.command_idle_timeout_sec,
         bundle.settings.recognition.confirm_all_commands,
         Instant::now(),
     );
-    let mut dictation_post = DictationPostProcessor::new(bundle.settings.dictation.auto_capitalize);
-    let feedback_mute = Arc::new(FeedbackMute::new());
     let mut grid_session: Option<GridSession> = None;
+    let mut learn_session: Option<LearnSession> = None;
+    let mut current_mic_status = MicStatus::Ok {
+        device_name: bundle.settings.audio.device_id.clone(),
+    };
+    let whisper_loaded = Arc::new(AtomicBool::new(false));
+    let feedback_mute = Arc::new(FeedbackMute::new());
 
-    // 1. Kênh giao tiếp đa luồng (không dùng async runtime — ADR-09).
+    // 1. Các channel giao tiếp giữa các thread (bounded, không dùng async runtime — ADR-09).
     let (audio_tx, audio_rx) = bounded::<AudioEvent>(64);
-    let (cmd_stt_tx, cmd_stt_rx) = bounded::<CmdSttMsg>(128);
+    let (cmd_stt_tx, cmd_stt_rx) = bounded::<CmdSttMsg>(64);
     let (cmd_out_tx, cmd_out_rx) = bounded::<CmdSttOut>(32);
     let (dict_tx, dict_rx) = bounded::<DictMsg>(3);
     let (dict_out_tx, dict_out_rx) = bounded::<DictOut>(8);
@@ -150,8 +177,13 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
     let (exec_out_tx, exec_out_rx) = bounded::<Result<ExecOutcome, String>>(32);
     let (ui_ev_tx, ui_ev_rx) = bounded::<UiEvent>(32);
     let (reload_tx, reload_rx) = bounded::<()>(4);
+    let (ipc_req_tx, ipc_req_rx) = bounded::<IpcEnvelope>(32);
 
-    // 2. Win32 UI thread (Status Bar, Mouse Grid, Beeper, TTS, power/session/display events).
+    // 2. IPC Named Pipe server (`\\.\pipe\vocalis-<user-sid>`).
+    let (ipc_broadcaster, ipc_shutdown) =
+        start_ipc_server(user_sid, ipc_req_tx).map_err(|e| anyhow::anyhow!(e))?;
+
+    // 3. Win32 UI thread (Status Bar, Mouse Grid, System Tray, Caretaker Hotkey, Beeper, TTS).
     let initial_status = StatusBarState {
         mode: ModeSummary::Sleeping,
         lang: bundle.settings.general.ui_language,
@@ -162,15 +194,19 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
         ..StatusBarState::default()
     };
     let ui_runtime = UiRuntime::spawn(
-        initial_status,
-        bundle.settings.feedback.beep,
-        bundle.settings.feedback.tts,
-        bundle.settings.feedback.volume,
+        UiSpawnOptions {
+            initial_status,
+            beep_enabled: bundle.settings.feedback.beep,
+            tts_enabled: bundle.settings.feedback.tts,
+            feedback_volume: bundle.settings.feedback.volume,
+            enable_tray: true,
+            caretaker_hotkey: bundle.settings.general.caretaker_pause_hotkey.clone(),
+        },
         ui_ev_tx,
     )?;
     let ui = ui_runtime.handle();
 
-    // 3. Thread Command STT (Vosk vi + en).
+    // 4. Thread Command STT (Vosk vi + en).
     let init_vi_grm = generate_grammar_for_mode(
         &bundle.commands,
         &bundle.settings.general.wake_words,
@@ -206,7 +242,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
         .spawn(move || run_cmd_stt_loop(cmd_recs, cmd_stt_rx, cmd_out_tx))
         .context("Failed to spawn stt-cmd thread")?;
 
-    // 4. Thread Dictation STT (Whisper lazy-load).
+    // 5. Thread Dictation STT (Whisper lazy-load).
     let whisper_path =
         ModelsManifest::resolve_whisper_path(paths, &bundle.settings.dictation.whisper_model)
             .unwrap_or_else(|| {
@@ -223,19 +259,20 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
         idle_unload_minutes: bundle.settings.dictation.whisper_idle_unload_minutes,
         hallucination: bundle.hallucinations.clone(),
     };
+    let whisper_loaded_bg = Arc::clone(&whisper_loaded);
     let stt_dict_thread = thread::Builder::new()
         .name("vocalis-stt-dict".to_string())
-        .spawn(move || run_dictation_loop(whisper_cfg, dict_rx, dict_out_tx))
+        .spawn(move || run_dictation_loop(whisper_cfg, dict_rx, dict_out_tx, whisper_loaded_bg))
         .context("Failed to spawn stt-dict thread")?;
 
-    // 5. Thread Input Executor tuần tự.
+    // 6. Thread Input Executor tuần tự.
     let exec_cfg = build_executor_config(&bundle.settings);
     let exec_thread = thread::Builder::new()
         .name("vocalis-input-exec".to_string())
         .spawn(move || run_exec_loop(exec_cfg, exec_rx, exec_out_tx))
         .context("Failed to spawn input-exec thread")?;
 
-    // 6. AudioSupervisor & Config watcher.
+    // 7. AudioSupervisor & Config watcher.
     let sup_cfg = SupervisorConfig {
         device_id: bundle.settings.audio.device_id.clone(),
         fallback_to_default: bundle.settings.audio.fallback_to_default,
@@ -283,7 +320,8 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                     }
                     AudioEvent::SpeechEnd { t, utterance } => {
                         let _ = cmd_stt_tx.send(CmdSttMsg::Finalize(t));
-                        if sm.mode_summary() == ModeSummary::Dictation
+                        if learn_session.is_none()
+                            && sm.mode_summary() == ModeSummary::Dictation
                             && dict_tx
                                 .try_send(DictMsg::Utterance {
                                     pcm: utterance,
@@ -309,21 +347,99 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                                 reason: format!("{other:?}"),
                             },
                         };
+                        current_mic_status = status.clone();
                         ui.try_send(UiCmd::SetMicStatus(status));
                         ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
                     }
                     AudioEvent::Recovered { device_name } => {
                         info!(device = %device_name, "Audio recovered");
-                        ui.try_send(UiCmd::SetMicStatus(MicStatus::Ok { device_name }));
+                        let st = MicStatus::Ok { device_name };
+                        current_mic_status = st.clone();
+                        ui.try_send(UiCmd::SetMicStatus(st));
                         ui.try_send(UiCmd::PlayBeep(BeepKind::Ok));
                     }
-                    AudioEvent::Level { .. } => {}
+                    AudioEvent::Level { rms, vad } => {
+                        if ipc_broadcaster.has_mic_level_subscriber() {
+                            ipc_broadcaster.broadcast_mic_level(rms, vad);
+                        }
+                    }
                 }
             }
 
             recv(ui_ev_rx) -> msg => {
                 let Ok(ev) = msg else { break };
                 match ev {
+                    UiEvent::TrayAction(action) => {
+                        let now = Instant::now();
+                        match action {
+                            TrayAction::ToggleSleepWake => {
+                                let eff = if sm.mode_summary() == ModeSummary::Sleeping {
+                                    sm.on_wake(now)
+                                } else {
+                                    sm.set_mode_from_tray(TargetMode::Sleeping, now)
+                                };
+                                apply_effects(
+                                    eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                                    &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                );
+                            }
+                            TrayAction::SetMode(target) => {
+                                let eff = sm.set_mode_from_tray(target, now);
+                                apply_effects(
+                                    eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                                    &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                );
+                            }
+                            TrayAction::SetLanguage(lang) => {
+                                let eff = sm.set_language_from_tray(lang);
+                                apply_effects(
+                                    eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                                    &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                );
+                            }
+                            TrayAction::TogglePauseMic => {
+                                let eff = sm.toggle_pause(now);
+                                let paused = sm.mode_summary() == ModeSummary::Paused;
+                                let _ = sup_ctrl.send(SupervisorControl::SetPaused(paused));
+                                let st = if paused {
+                                    MicStatus::Paused
+                                } else {
+                                    MicStatus::Ok { device_name: bundle.settings.audio.device_id.clone() }
+                                };
+                                current_mic_status = st.clone();
+                                ui.try_send(UiCmd::SetMicStatus(st));
+                                apply_effects(
+                                    eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                                    &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                );
+                            }
+                            TrayAction::OpenSettings => {
+                                launch_or_focus_settings(&ipc_broadcaster);
+                            }
+                            TrayAction::Quit => {
+                                info!("Quit requested from System Tray");
+                                break;
+                            }
+                        }
+                    }
+                    UiEvent::CaretakerHotkeyPressed => {
+                        let now = Instant::now();
+                        let eff = sm.toggle_pause(now);
+                        let paused = sm.mode_summary() == ModeSummary::Paused;
+                        let _ = sup_ctrl.send(SupervisorControl::SetPaused(paused));
+                        info!(paused, "Caretaker pause hotkey triggered");
+                        let st = if paused {
+                            MicStatus::Paused
+                        } else {
+                            MicStatus::Ok { device_name: bundle.settings.audio.device_id.clone() }
+                        };
+                        current_mic_status = st.clone();
+                        ui.try_send(UiCmd::SetMicStatus(st));
+                        apply_effects(
+                            eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                            &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                        );
+                    }
                     UiEvent::FeedbackMutedForMs(ms) => {
                         feedback_mute.mute_for_ms(ms);
                     }
@@ -354,6 +470,27 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                 }
             }
 
+            recv(ipc_req_rx) -> msg => {
+                let Ok(env) = msg else { break };
+                let resp = handle_ipc_request(
+                    env.client_id,
+                    env.req,
+                    paths,
+                    &mut bundle,
+                    &mut matcher,
+                    &mut sm,
+                    &current_mic_status,
+                    &whisper_loaded,
+                    &cmd_stt_tx,
+                    &exec_tx,
+                    &sup_ctrl,
+                    &ui,
+                    &ipc_broadcaster,
+                    &mut learn_session,
+                );
+                let _ = env.reply_tx.send(resp);
+            }
+
             recv(cmd_out_rx) -> msg => {
                 let Ok(out) = msg else { break };
                 match out {
@@ -363,6 +500,38 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                         }
                     }
                     CmdSttOut::Final { t_end, candidates } => {
+                        // Phiên "Học cách tôi nói" (mục 5.7) ưu tiên thu 3 lần nói free-form.
+                        if let Some(ref mut ls) = learn_session {
+                            if let Some(c) = candidates.iter().find(|c| c.lang == ls.lang) {
+                                let sample = normalize_text(&c.text);
+                                if !sample.is_empty() && sample != "[unk]" {
+                                    ls.samples.push(sample.clone());
+                                    let collected = ls.samples.len() as u8;
+                                    ipc_broadcaster.broadcast_event(IpcEvent::LearnProgress {
+                                        command_id: ls.command_id.clone(),
+                                        collected,
+                                        total: ls.reps,
+                                        last_sample: sample,
+                                    });
+                                    ui.try_send(UiCmd::PlayBeep(BeepKind::Ok));
+
+                                    if collected >= ls.reps {
+                                        let suggested = pick_most_common(&ls.samples);
+                                        let oov = check_oov_via_stt(&cmd_stt_tx, ls.lang, &suggested);
+                                        ipc_broadcaster.broadcast_event(IpcEvent::LearnResult {
+                                            command_id: ls.command_id.clone(),
+                                            samples: ls.samples.clone(),
+                                            suggested,
+                                            oov,
+                                        });
+                                        learn_session = None;
+                                        push_mode_grammars(&bundle, sm.mode_summary(), &cmd_stt_tx);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+
                         let now = Instant::now();
                         let mode = sm.mode_summary();
                         let latency_ms = t_end.elapsed().as_millis();
@@ -388,18 +557,11 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                                 ui.try_send(UiCmd::SetLastCommand(text));
                                 let effects = sm.on_wake(now);
                                 apply_effects(
-                                    effects,
-                                    &mut sm,
-                                    &bundle,
-                                    &cmd_stt_tx,
-                                    &exec_tx,
-                                    &sup_ctrl,
-                                    &ui,
-                                    &mut dictation_post,
-                                    &mut grid_session,
+                                    effects, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                                    &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
                                 );
                             }
-                        } else {
+                        } else if mode != ModeSummary::Paused {
                             let decision = arbitrate(
                                 &candidates,
                                 bundle.settings.general.ui_language,
@@ -424,15 +586,8 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                                     ui.try_send(UiCmd::SetLastCommand(text));
                                     let effects = sm.on_command(&id, dangerous, action, now);
                                     apply_effects(
-                                        effects,
-                                        &mut sm,
-                                        &bundle,
-                                        &cmd_stt_tx,
-                                        &exec_tx,
-                                        &sup_ctrl,
-                                        &ui,
-                                        &mut dictation_post,
-                                        &mut grid_session,
+                                        effects, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                                        &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
                                     );
                                 }
                                 ArbitrationDecision::BelowThreshold { lang, text, mean_conf } => {
@@ -512,48 +667,16 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
 
             recv(reload_rx) -> _ => {
                 info!("Detected config change; hot-reloading TOML");
-                match try_load_bundle(paths) {
-                    Ok(new_bundle) => {
-                        for issue in &new_bundle.issues {
-                            warn!(?issue, "Hot-reload command validation warning");
-                        }
-                        matcher = CommandMatcher::new(
-                            new_bundle.commands.clone(),
-                            new_bundle.settings.recognition.fuzzy_threshold,
-                        );
-                        sm.update_policy(
-                            new_bundle.settings.dictation.language,
-                            new_bundle.settings.general.command_idle_timeout_sec,
-                            new_bundle.settings.recognition.confirm_all_commands,
-                        );
-                        ui.try_send(UiCmd::UpdateFeedback {
-                            beep: new_bundle.settings.feedback.beep,
-                            tts: new_bundle.settings.feedback.tts,
-                            volume: new_bundle.settings.feedback.volume,
-                        });
-                        ui.try_send(UiCmd::UpdateOverlayStyle {
-                            position: OverlayPosition::from_str_lossy(&new_bundle.settings.overlay.position),
-                            scale: new_bundle.settings.overlay.scale,
-                            high_contrast: new_bundle.settings.overlay.high_contrast,
-                            follow_system_hc: new_bundle.settings.overlay.follow_system_high_contrast,
-                        });
-                        let _ = sup_ctrl.send(SupervisorControl::SetSensitivity(
-                            new_bundle.settings.audio.vad_sensitivity,
-                        ));
-                        let _ = exec_tx.send(ExecMsg::UpdateConfig(build_executor_config(
-                            &new_bundle.settings,
-                        )));
-                        bundle = new_bundle;
-                        push_mode_grammars(&bundle, sm.mode_summary(), &cmd_stt_tx);
-                        ui.try_send(UiCmd::PlayBeep(BeepKind::Ok));
-                        info!(commands = bundle.commands.len(), "Config hot-reloaded successfully");
-                    }
-                    Err(err_msg) => {
-                        error!(error = %err_msg, "Hot-reload failed; keeping previous valid config");
-                        ui.try_send(UiCmd::SetLastCommand(err_msg));
-                        ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
-                    }
-                }
+                let _ = apply_config_reload(
+                    paths,
+                    &mut bundle,
+                    &mut matcher,
+                    &mut sm,
+                    &cmd_stt_tx,
+                    &exec_tx,
+                    &sup_ctrl,
+                    &ui,
+                );
             }
 
             recv(ticker) -> _ => {
@@ -561,15 +684,8 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
                 let effects = sm.on_tick(now);
                 if !effects.is_empty() {
                     apply_effects(
-                        effects,
-                        &mut sm,
-                        &bundle,
-                        &cmd_stt_tx,
-                        &exec_tx,
-                        &sup_ctrl,
-                        &ui,
-                        &mut dictation_post,
-                        &mut grid_session,
+                        effects, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                        &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
                     );
                 }
                 if last_whisper_idle_check.elapsed() >= Duration::from_secs(30) {
@@ -581,6 +697,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
     }
 
     // Dừng sạch mọi thread.
+    ipc_shutdown.store(true, Ordering::Release);
     supervisor.stop();
     let _ = cmd_stt_tx.send(CmdSttMsg::Shutdown);
     let _ = dict_tx.send(DictMsg::Shutdown);
@@ -590,6 +707,287 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>) -> Result<()> {
     let _ = stt_dict_thread.join();
     let _ = exec_thread.join();
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_config_reload(
+    paths: &VocalisPaths,
+    bundle: &mut ConfigBundle,
+    matcher: &mut CommandMatcher,
+    sm: &mut ModeStateMachine,
+    cmd_stt_tx: &Sender<CmdSttMsg>,
+    exec_tx: &Sender<ExecMsg>,
+    sup_ctrl: &Sender<SupervisorControl>,
+    ui: &UiOverlayHandle,
+) -> Result<Vec<String>, String> {
+    match try_load_bundle(paths) {
+        Ok(new_bundle) => {
+            let mut warnings = Vec::new();
+            for issue in &new_bundle.issues {
+                warn!(?issue, "Hot-reload command validation warning");
+                warnings.push(format!("{issue:?}"));
+            }
+
+            // Chỉ ghi HKCU\...\Run khi người dùng thay đổi cờ `start_with_windows` trong Settings.
+            if new_bundle.settings.general.start_with_windows
+                != bundle.settings.general.start_with_windows
+                && let Err(err) =
+                    autostart::apply_autostart(new_bundle.settings.general.start_with_windows)
+            {
+                warn!(error = %err, "Failed to update start_with_windows registry");
+                warnings.push(err.to_string());
+            }
+
+            if new_bundle.settings.general.caretaker_pause_hotkey
+                != bundle.settings.general.caretaker_pause_hotkey
+            {
+                ui.try_send(UiCmd::UpdateCaretakerHotkey(
+                    new_bundle.settings.general.caretaker_pause_hotkey.clone(),
+                ));
+            }
+
+            if new_bundle.settings.audio.device_id != bundle.settings.audio.device_id
+                || new_bundle.settings.audio.fallback_to_default
+                    != bundle.settings.audio.fallback_to_default
+            {
+                let _ = sup_ctrl.send(SupervisorControl::SetDevice {
+                    device_id: new_bundle.settings.audio.device_id.clone(),
+                    fallback_to_default: new_bundle.settings.audio.fallback_to_default,
+                });
+            }
+
+            *matcher = CommandMatcher::new(
+                new_bundle.commands.clone(),
+                new_bundle.settings.recognition.fuzzy_threshold,
+            );
+            sm.update_policy(
+                new_bundle.settings.dictation.language,
+                new_bundle.settings.general.command_idle_timeout_sec,
+                new_bundle.settings.recognition.confirm_all_commands,
+            );
+            ui.try_send(UiCmd::UpdateFeedback {
+                beep: new_bundle.settings.feedback.beep,
+                tts: new_bundle.settings.feedback.tts,
+                volume: new_bundle.settings.feedback.volume,
+            });
+            ui.try_send(UiCmd::UpdateOverlayStyle {
+                position: OverlayPosition::from_str_lossy(&new_bundle.settings.overlay.position),
+                scale: new_bundle.settings.overlay.scale,
+                high_contrast: new_bundle.settings.overlay.high_contrast,
+                follow_system_hc: new_bundle.settings.overlay.follow_system_high_contrast,
+            });
+            let _ = sup_ctrl.send(SupervisorControl::SetSensitivity(
+                new_bundle.settings.audio.vad_sensitivity,
+            ));
+            let _ = exec_tx.send(ExecMsg::UpdateConfig(build_executor_config(
+                &new_bundle.settings,
+            )));
+            *bundle = new_bundle;
+            push_mode_grammars(bundle, sm.mode_summary(), cmd_stt_tx);
+            ui.try_send(UiCmd::PlayBeep(BeepKind::Ok));
+            info!(
+                commands = bundle.commands.len(),
+                "Config hot-reloaded successfully"
+            );
+            Ok(warnings)
+        }
+        Err(err_msg) => {
+            error!(error = %err_msg, "Hot-reload failed; keeping previous valid config");
+            ui.try_send(UiCmd::SetLastCommand(err_msg.clone()));
+            ui.try_send(UiCmd::ShowTrayBalloon {
+                title: "Vocalis — Lỗi cấu hình TOML".to_string(),
+                message: err_msg.clone(),
+            });
+            ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
+            Err(err_msg)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_ipc_request(
+    client_id: u64,
+    req: core_common::IpcRequest,
+    paths: &VocalisPaths,
+    bundle: &mut ConfigBundle,
+    matcher: &mut CommandMatcher,
+    sm: &mut ModeStateMachine,
+    mic_status: &MicStatus,
+    whisper_loaded: &Arc<AtomicBool>,
+    cmd_stt_tx: &Sender<CmdSttMsg>,
+    exec_tx: &Sender<ExecMsg>,
+    sup_ctrl: &Sender<SupervisorControl>,
+    ui: &UiOverlayHandle,
+    broadcaster: &IpcBroadcaster,
+    learn_session: &mut Option<LearnSession>,
+) -> IpcResponse {
+    let id = req.id;
+    match req.cmd {
+        IpcCommand::GetStatus => {
+            let dto = EngineStatusDto {
+                mode: sm.mode_summary(),
+                ui_language: bundle.settings.general.ui_language,
+                dictation_language: sm.dictation_lang(),
+                mic: mic_status.clone(),
+                whisper_loaded: whisper_loaded.load(Ordering::Acquire),
+                whisper_model: bundle.settings.dictation.whisper_model.clone(),
+                active_device: bundle.settings.audio.device_id.clone(),
+            };
+            IpcResponse::ok_value(id, &dto)
+        }
+        IpcCommand::ListDevices => match CpalDeviceEnumerator.list_input_devices() {
+            Ok(devs) => {
+                let dtos: Vec<DeviceDto> = devs
+                    .into_iter()
+                    .map(|d| DeviceDto {
+                        id: d.id,
+                        name: d.name,
+                        is_default: d.is_default,
+                    })
+                    .collect();
+                IpcResponse::ok_value(id, &dtos)
+            }
+            Err(e) => IpcResponse::err(id, e.to_string()),
+        },
+        IpcCommand::SetDevice { device_id } => {
+            bundle.settings.audio.device_id = device_id.clone();
+            let _ = sup_ctrl.send(SupervisorControl::SetDevice {
+                device_id,
+                fallback_to_default: bundle.settings.audio.fallback_to_default,
+            });
+            IpcResponse::ok_empty(id)
+        }
+        IpcCommand::SubscribeMicLevel { enabled } => {
+            broadcaster.set_mic_level_subscription(client_id, enabled);
+            let any = broadcaster.has_mic_level_subscriber();
+            let _ = sup_ctrl.send(SupervisorControl::SetEmitLevels(any));
+            IpcResponse::ok_empty(id)
+        }
+        IpcCommand::SetVadSensitivity { sensitivity } => {
+            let s = sensitivity.min(100);
+            bundle.settings.audio.vad_sensitivity = s;
+            let _ = sup_ctrl.send(SupervisorControl::SetSensitivity(s));
+            IpcResponse::ok_empty(id)
+        }
+        IpcCommand::StartLearnPhrase {
+            command_id,
+            lang,
+            reps,
+        } => {
+            let reps = reps.clamp(1, 5);
+            *learn_session = Some(LearnSession {
+                command_id,
+                lang,
+                reps,
+                samples: Vec::with_capacity(usize::from(reps)),
+            });
+            let _ = cmd_stt_tx.send(CmdSttMsg::SetFreeForm(lang));
+            IpcResponse::ok_empty(id)
+        }
+        IpcCommand::CancelLearnPhrase => {
+            *learn_session = None;
+            push_mode_grammars(bundle, sm.mode_summary(), cmd_stt_tx);
+            IpcResponse::ok_empty(id)
+        }
+        IpcCommand::TestCommand { phrase, lang } => {
+            let matched = matcher.match_text(lang, ModeSummary::Command, &phrase);
+            let oov = check_oov_via_stt(cmd_stt_tx, lang, &phrase);
+            let dto = TestCommandDto {
+                matched_id: matched.as_ref().map(|m| m.command.id.clone()),
+                slots: matched
+                    .map(|m| m.slots.into_iter().map(|(k, v)| (k, v as i32)).collect())
+                    .unwrap_or_default(),
+                oov,
+            };
+            IpcResponse::ok_value(id, &dto)
+        }
+        IpcCommand::ReloadConfig => match apply_config_reload(
+            paths, bundle, matcher, sm, cmd_stt_tx, exec_tx, sup_ctrl, ui,
+        ) {
+            Ok(warnings) => IpcResponse::ok_value(id, &ReloadConfigDto { warnings }),
+            Err(err) => IpcResponse::err(id, err),
+        },
+        IpcCommand::RunBenchmark { model } => {
+            let Some(model_path) = ModelsManifest::resolve_whisper_path(paths, &model) else {
+                return IpcResponse::err(
+                    id,
+                    format!(
+                        "Chưa có file model Whisper '{model}'. Hãy tải hoặc nhập ở trang Model."
+                    ),
+                );
+            };
+            let pcm: Vec<i16> = (0..16_000 * 5)
+                .map(|i| {
+                    let s =
+                        (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 16_000.0).sin() * 0.05;
+                    (s * 32767.0) as i16
+                })
+                .collect();
+            let t0 = Instant::now();
+            match benchmark_whisper(&model_path, &pcm, LangChoice::Vi, 0) {
+                Ok(report) => {
+                    let dto = BenchmarkDto {
+                        model: report.model_name,
+                        rtf: f64::from(report.rtf),
+                        recommend: report.recommended_tier.to_string(),
+                        elapsed_ms: t0.elapsed().as_millis() as u64,
+                    };
+                    IpcResponse::ok_value(id, &dto)
+                }
+                Err(e) => IpcResponse::err(id, e.to_string()),
+            }
+        }
+        IpcCommand::OpenSettings => {
+            launch_or_focus_settings(broadcaster);
+            IpcResponse::ok_empty(id)
+        }
+    }
+}
+
+fn check_oov_via_stt(cmd_stt_tx: &Sender<CmdSttMsg>, lang: Lang, phrase: &str) -> Vec<String> {
+    let (tx, rx) = bounded(1);
+    let _ = cmd_stt_tx.send(CmdSttMsg::CheckOov {
+        lang,
+        phrase: phrase.to_string(),
+        reply: tx,
+    });
+    rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
+}
+
+fn pick_most_common(samples: &[String]) -> String {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for s in samples {
+        *counts.entry(s.as_str()).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, c)| *c)
+        .map(|(s, _)| s.to_string())
+        .unwrap_or_default()
+}
+
+/// Khởi chạy tiến trình riêng `vocalis-settings.exe` (ADR-03), hoặc đưa cửa sổ lên trước nếu đang mở.
+fn launch_or_focus_settings(broadcaster: &IpcBroadcaster) {
+    if broadcaster.connected_count() > 0 {
+        broadcaster.broadcast_event(IpcEvent::SettingsNav {
+            action: SettingsNavAction::FocusWindow,
+        });
+        return;
+    }
+
+    let settings_exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("vocalis-settings.exe")))
+        .unwrap_or_else(|| std::path::PathBuf::from("vocalis-settings.exe"));
+
+    match Command::new(&settings_exe).spawn() {
+        Ok(_) => info!(exe = %settings_exe.display(), "Launched vocalis-settings.exe"),
+        Err(err) => warn!(
+            exe = %settings_exe.display(),
+            error = %err,
+            "Failed to launch vocalis-settings.exe"
+        ),
+    }
 }
 
 fn push_mode_grammars(bundle: &ConfigBundle, mode: ModeSummary, cmd_stt_tx: &Sender<CmdSttMsg>) {
@@ -625,6 +1023,7 @@ fn apply_effects(
     exec_tx: &Sender<ExecMsg>,
     sup_ctrl: &Sender<SupervisorControl>,
     ui: &UiOverlayHandle,
+    broadcaster: &IpcBroadcaster,
     dictation_post: &mut DictationPostProcessor,
     grid_session: &mut Option<GridSession>,
 ) {
@@ -637,7 +1036,9 @@ fn apply_effects(
                     mode: new_mode,
                     lang: current_ui_lang(sm, &bundle.settings),
                 });
-                push_mode_grammars(bundle, new_mode, cmd_stt_tx);
+                if new_mode != ModeSummary::Paused {
+                    push_mode_grammars(bundle, new_mode, cmd_stt_tx);
+                }
 
                 if new_mode == ModeSummary::Grid {
                     let gs = GridSession::open_on_cursor(&bundle.settings);
@@ -707,6 +1108,7 @@ fn apply_effects(
                     exec_tx,
                     sup_ctrl,
                     ui,
+                    broadcaster,
                     dictation_post,
                     grid_session,
                 );
@@ -728,6 +1130,7 @@ fn handle_execute_action(
     exec_tx: &Sender<ExecMsg>,
     sup_ctrl: &Sender<SupervisorControl>,
     ui: &UiOverlayHandle,
+    broadcaster: &IpcBroadcaster,
     dictation_post: &mut DictationPostProcessor,
     grid_session: &mut Option<GridSession>,
 ) {
@@ -797,6 +1200,7 @@ fn handle_execute_action(
                     exec_tx,
                     sup_ctrl,
                     ui,
+                    broadcaster,
                     dictation_post,
                     grid_session,
                 );
@@ -827,7 +1231,6 @@ fn handle_execute_action(
             }
         }
         Action::Click { button, count } if grid_session.is_some() => {
-            // Ẩn grid TRƯỚC khi gửi click để tránh nhiễu thị giác (mục 4 Phase 3).
             let target_pt = grid_session.as_ref().map(|gs| gs.model.target_point());
             ui.try_send(UiCmd::HideGrid);
             *grid_session = None;
@@ -847,6 +1250,7 @@ fn handle_execute_action(
                 exec_tx,
                 sup_ctrl,
                 ui,
+                broadcaster,
                 dictation_post,
                 grid_session,
             );
@@ -866,6 +1270,11 @@ fn handle_execute_action(
             }
         }
         Action::Builtin {
+            name: BuiltinCmd::OpenSettings,
+        } => {
+            launch_or_focus_settings(broadcaster);
+        }
+        Action::Builtin {
             name: BuiltinCmd::Other(ref name),
         } => match name.as_str() {
             "move_status_bar_top_left" => {
@@ -880,6 +1289,36 @@ fn handle_execute_action(
             "move_status_bar_bottom_right" => {
                 ui.try_send(UiCmd::MoveStatusBar(OverlayPosition::BottomRight))
             }
+            "settings_next_page" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::NextPage,
+            }),
+            "settings_prev_page" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::PrevPage,
+            }),
+            "settings_page_general" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::GoToGeneral,
+            }),
+            "settings_page_audio" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::GoToAudio,
+            }),
+            "settings_page_language" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::GoToLanguage,
+            }),
+            "settings_page_commands" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::GoToCommands,
+            }),
+            "settings_page_models" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::GoToModels,
+            }),
+            "settings_page_accessibility" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::GoToAccessibility,
+            }),
+            "settings_save" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::Save,
+            }),
+            "settings_close" => broadcaster.broadcast_event(IpcEvent::SettingsNav {
+                action: SettingsNavAction::Close,
+            }),
             _ => {}
         },
         Action::Builtin {
@@ -958,29 +1397,66 @@ fn run_cmd_stt_loop(
                     }
                 }
             }
+            CmdSttMsg::SetFreeForm(target_lang) => {
+                last_partial.clear();
+                for rec in &mut recs {
+                    if rec.lang() == target_lang
+                        && let Err(err) = rec.set_free_form()
+                    {
+                        error!(lang = target_lang.as_code(), error = %err, "Failed to enter free-form Vosk mode");
+                    }
+                }
+            }
+            CmdSttMsg::CheckOov {
+                lang,
+                phrase,
+                reply,
+            } => {
+                let mut oov = Vec::new();
+                if let Some(rec) = recs.iter_mut().find(|r| r.lang() == lang) {
+                    let norm = normalize_text(&phrase);
+                    for word in norm.split_whitespace() {
+                        if !rec.has_word(word) && !oov.iter().any(|w| w == word) {
+                            oov.push(word.to_string());
+                        }
+                    }
+                }
+                let _ = reply.send(oov);
+            }
             CmdSttMsg::Shutdown => break,
         }
     }
 }
 
-fn run_dictation_loop(cfg: WhisperConfig, rx: Receiver<DictMsg>, tx: Sender<DictOut>) {
+fn run_dictation_loop(
+    cfg: WhisperConfig,
+    rx: Receiver<DictMsg>,
+    tx: Sender<DictOut>,
+    loaded_flag: Arc<AtomicBool>,
+) {
     let mut engine = WhisperDictationEngine::new(cfg);
     while let Ok(msg) = rx.recv() {
         match msg {
-            DictMsg::Utterance { pcm, lang } => match engine.transcribe(&pcm, lang) {
-                Ok(res) if !res.filtered_out && !res.text.is_empty() => {
-                    let _ = tx.send(DictOut::Result { text: res.text });
+            DictMsg::Utterance { pcm, lang } => {
+                let res = engine.transcribe(&pcm, lang);
+                loaded_flag.store(engine.is_loaded(), Ordering::Release);
+                match res {
+                    Ok(res) if !res.filtered_out && !res.text.is_empty() => {
+                        let _ = tx.send(DictOut::Result { text: res.text });
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        let _ = tx.send(DictOut::Error(err.to_string()));
+                    }
                 }
-                Ok(_) => {}
-                Err(err) => {
-                    let _ = tx.send(DictOut::Error(err.to_string()));
-                }
-            },
+            }
             DictMsg::CheckIdle => {
                 engine.maybe_unload_idle();
+                loaded_flag.store(engine.is_loaded(), Ordering::Release);
             }
             DictMsg::Shutdown => {
                 engine.unload();
+                loaded_flag.store(false, Ordering::Release);
                 break;
             }
         }

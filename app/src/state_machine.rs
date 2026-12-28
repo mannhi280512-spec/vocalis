@@ -20,7 +20,6 @@ pub enum Mode {
     Dictation,
     Grid,
     Confirm(PendingConfirm),
-    #[allow(dead_code)] // Sẽ được gọi từ System Tray & phím tắt người chăm sóc ở Phase 4.
     Paused,
 }
 
@@ -113,8 +112,7 @@ impl ModeStateMachine {
         ]
     }
 
-    /// Chuyển sang / thoát khỏi trạng thái `Paused` (tray hoặc phím tắt người chăm sóc ở Phase 4).
-    #[allow(dead_code)]
+    /// Chuyển sang / thoát khỏi trạng thái `Paused` (tray hoặc phím tắt người chăm sóc).
     pub fn toggle_pause(&mut self, now: Instant) -> Vec<SmEffect> {
         match self.mode {
             Mode::Paused => {
@@ -134,6 +132,29 @@ impl ModeStateMachine {
                 ]
             }
         }
+    }
+
+    /// Chuyển trực tiếp sang một chế độ từ menu System Tray.
+    pub fn set_mode_from_tray(&mut self, target: TargetMode, now: Instant) -> Vec<SmEffect> {
+        self.last_activity = now;
+        let (new_mode, beep) = match target {
+            TargetMode::Sleeping => (Mode::Sleeping, BeepKind::Sleep),
+            TargetMode::Command => (Mode::Command, BeepKind::Wake),
+            TargetMode::Dictation => (Mode::Dictation, BeepKind::Ok),
+            TargetMode::Grid => (Mode::Grid, BeepKind::Ok),
+        };
+        let summary = new_mode.summary();
+        self.mode = new_mode;
+        vec![SmEffect::ModeChanged(summary), SmEffect::Beep(beep)]
+    }
+
+    /// Đổi ngôn ngữ dictation trực tiếp từ menu System Tray.
+    pub fn set_language_from_tray(&mut self, lang: LangChoice) -> Vec<SmEffect> {
+        self.dictation_lang = lang;
+        vec![
+            SmEffect::DictationLangChanged(lang),
+            SmEffect::Beep(BeepKind::Ok),
+        ]
     }
 
     /// Xử lý định kỳ (kiểm tra timeout 5 s của `Confirm` và idle timeout của `Command`).

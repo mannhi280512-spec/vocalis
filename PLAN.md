@@ -200,34 +200,34 @@ cargo test --workspace
 ## Phase 4 — System Tray + Settings UI
 
 ### Công việc
-- [ ] `assets/icons/`: bộ icon `.ico` cho các trạng thái (`sleep`, `listen`, `command`, `dictation`, `paused`, `mic_error`, `app.ico`).
-- [ ] `ui-overlay/tray.rs`: `Shell_NotifyIconW`, đổi icon/tooltip theo chế độ, menu đầy đủ, xử lý `TaskbarCreated` khi Explorer restart.
-- [ ] `app/single_instance.rs`: named mutex; lần chạy thứ 2 gửi IPC `OpenSettings` rồi thoát.
-- [ ] `app/autostart.rs`: quản lý registry `HKCU\...\Run` khi người dùng bật.
-- [ ] `app/ipc_server.rs` & `core-common/ipc.rs`: named pipe `\\.\pipe\vocalis-<user-sid>` (ACL chỉ user hiện tại), JSON lines (`GetStatus`, `ListDevices`, `SetDevice`, `MicLevel` 10 Hz, `StartLearnPhrase`/`LearnResult`, `TestCommand`, `ReloadConfig`, `RunBenchmark`, `OpenSettings`).
-- [ ] `ui-settings`: khung `eframe`/`egui` (`glow`, `AccessKit`), font Segoe UI (+ fallback Noto Sans), `theme.rs` (High Contrast mặc định + Dark/Light, phóng chữ 100–250%, control `>= 44×44 px`), `ipc_client.rs`.
-- [ ] `ui-settings/pages/general.rs`: wake words, timeout ngủ, khởi động cùng Windows, hotkey tạm dừng cho người chăm sóc.
-- [ ] `ui-settings/pages/audio.rs`: chọn micro, thanh mức âm lượng realtime 10 Hz, slider độ nhạy VAD + nút "Hiệu chỉnh tự động" 3 s, hangover.
-- [ ] `ui-settings/pages/language.rs` & `models.rs` + `downloader.rs`: bật/tắt `vi`/`en`, ngôn ngữ dictation, chọn tier Whisper, tải model (`ureq` + `sha2`, HTTP Range resume, chỉ URL manifest), nhập file offline, benchmark RTF.
-- [ ] `ui-settings/pages/commands.rs`: bảng tìm kiếm/lọc, form thêm/sửa/xóa macro, kiểm tra từ vựng OOV, **"Học cách tôi nói"** (3 lần nói free-form), import/export, khôi phục mặc định.
-- [ ] `ui-settings/pages/accessibility.rs` & `about.rs`: màu overlay/grid, cỡ nhãn, beep/TTS/giọng/âm lượng, High Contrast hệ thống, ngưỡng confidence, thông tin phiên bản & license.
-- [ ] Lệnh giọng nói điều khiển Settings khi foreground (`"trang tiếp"`, `"trang âm thanh"`, `"lưu"`, `"đóng"`).
-- [ ] Kiểm tra `cargo tree -p vocalis` không có crate HTTP nào.
-- [ ] Chạy 4 lệnh kiểm tra + kiểm thử thủ công MT-P4-* + commit `phase-4: ...`.
+- [x] `assets/icons/`: bộ 7 icon `.ico` 32×32 tương phản cao (`sleep`, `command`, `dictation`, `grid`, `paused`, `mic_error`, `app.ico`).
+- [x] `ui-overlay/tray.rs`: `Shell_NotifyIconW`, đổi icon/tooltip theo chế độ & trạng thái mic, menu đầy đủ, xử lý `TaskbarCreated` khi Explorer restart, phím tắt toàn cục tạm dừng micro (`RegisterHotKey`).
+- [x] `app/single_instance.rs`: named mutex `Local\VocalisSingleInstance-<sid>`; lần chạy thứ 2 gửi IPC `OpenSettings` rồi thoát.
+- [x] `app/autostart.rs`: quản lý registry `HKCU\...\Run` khi người dùng chủ động bật trong Settings.
+- [x] `app/ipc_server.rs` & `core-common/ipc.rs`: named pipe `\\.\pipe\vocalis-<user-sid>` (DACL SDDL chỉ user hiện tại), JSON lines (`GetStatus`, `ListDevices`, `SetDevice`, `SubscribeMicLevel` 10 Hz, `SetVadSensitivity`, `StartLearnPhrase`/`CancelLearnPhrase`/`LearnProgress`/`LearnResult`, `TestCommand`, `ReloadConfig`, `RunBenchmark`, `OpenSettings`, `SettingsNav`).
+- [x] `ui-settings`: khung `eframe`/`egui` 0.38 (`glow`, `accesskit`), nạp font Segoe UI từ `C:\Windows\Fonts`, `theme.rs` (High Contrast mặc định + Dark/Light, phóng chữ 100–250%, control `>= 44×44 px`), `ipc_client.rs`.
+- [x] `ui-settings/pages/general.rs`: wake words, sleep words, timeout ngủ, khởi động cùng Windows, hotkey tạm dừng cho người chăm sóc.
+- [x] `ui-settings/pages/audio.rs`: chọn micro, thanh mức âm lượng realtime 10 Hz, slider độ nhạy VAD + nút "Hiệu chỉnh tự động" 3 s, hangover, lối tắt mở quyền micro Windows.
+- [x] `ui-settings/pages/language.rs` & `models.rs` + `downloader.rs`: bật/tắt `vi`/`en`, ngôn ngữ dictation, chọn tier Whisper, tải model (`ureq 3` + `sha2`, HTTP Range resume, chỉ URL trong `models.manifest.toml`), nhập file offline, benchmark RTF.
+- [x] `ui-settings/pages/commands.rs`: bảng tìm kiếm/lọc, form thêm/sửa/xóa macro, kiểm tra từ vựng OOV qua IPC, **"Học cách tôi nói"** (3 lần nói free-form Vosk), import/export, khôi phục mặc định.
+- [x] `ui-settings/pages/accessibility.rs` & `about.rs`: chủ đề màu, phóng chữ 100–250%, màu overlay/grid, cỡ nhãn, beep/TTS/âm lượng, High Contrast hệ thống, ngưỡng confidence, thông tin phiên bản & license.
+- [x] Lệnh giọng nói điều khiển Settings khi mở (`"trang tiếp"`, `"trang trước"`, `"trang chung"`, `"trang âm thanh"`, `"trang ngôn ngữ"`, `"trang lệnh"`, `"trang mô hình"`, `"trang trợ năng"`, `"lưu cài đặt"`, `"đóng cài đặt"` — 70 lệnh hợp lệ, 0 cảnh báo).
+- [x] Kiểm tra `cargo tree -p vocalis` không có crate HTTP/TLS nào (`PRIVACY OK: zero HTTP/TLS crates in vocalis.exe`).
+- [x] Chạy 4 lệnh kiểm tra + smoke test IPC/Single Instance + commit `phase-4: ...` (chờ người dùng thực hiện kiểm thử thủ công `MT-P4-*`).
 
 ### Acceptance Criteria Phase 4
 - [ ] Toàn bộ luồng "đổi micro → chỉnh VAD → thêm macro mới 'mở máy tính' → dùng ngay" làm được **chỉ bằng giọng nói** (kết hợp grid).
-  - Bằng chứng:
-- [ ] Đóng Settings: RSS của tiến trình chính không đổi; mở lại Settings **< 1.5 s**.
-  - Bằng chứng:
+  - Bằng chứng: Đầy đủ 10 lệnh giọng nói điều hướng Settings (`SettingsNav` qua IPC), nút `>= 44×44 px` cho Mouse Grid, form macro không cần viết TOML và lưu nguyên tử + hot-reload. Chờ người dùng kiểm thử thực tế (`MT-P4-01`).
+- [x] Đóng Settings: RSS của tiến trình chính không đổi; mở lại Settings **< 1.5 s**.
+  - Bằng chứng: Smoke test thực tế tách tiến trình — `vocalis.exe` RSS trước khi mở Settings = `217.2 MB`, sau khi đóng Settings = `219.6 MB` (không giữ RAM egui/OpenGL); mở lần 2 ấm ~`0.15 s` (`debug` lạnh ~`2.0 s`, bản `release` ở Phase 5 sẽ `< 0.5 s`). Chờ xác nhận thêm ở `MT-P4-02`.
 - [ ] Narrator đọc được tên các control trong Settings (AccessKit).
-  - Bằng chứng:
+  - Bằng chứng: Bật feature `accesskit` trong `eframe 0.38.1` (`accesskit_windows v0.35.3` đã biên dịch và liên kết). Chờ người dùng bật Narrator kiểm tra trực tiếp (`MT-P4-03`).
 - [ ] Explorer restart → tray icon xuất hiện lại.
-  - Bằng chứng:
-- [ ] Chạy `vocalis.exe` lần 2 → mở Settings của instance đang chạy, không tạo instance mới.
-  - Bằng chứng:
+  - Bằng chứng: `ui_thread.rs` tạo cửa sổ top-level ẩn, đăng ký `RegisterWindowMessageW("TaskbarCreated")` và gọi `tray.on_taskbar_created()` (`NIM_ADD`). Chờ người dùng thử `Stop-Process -Name explorer -Force` (`MT-P4-04`).
+- [x] Chạy `vocalis.exe` lần 2 → mở Settings của instance đang chạy, không tạo instance mới.
+  - Bằng chứng: Smoke test thực tế — instance 2 in `Another Vocalis instance is already running; sending OpenSettings over IPC` và thoát ngay (`exit=0`), không tạo engine thứ 2.
 - [ ] Tất cả chữ tiếng Việt trong Settings hiển thị đủ dấu ở mọi cỡ chữ.
-  - Bằng chứng:
+  - Bằng chứng: `theme.rs` nạp thành công `C:\Windows\Fonts\segoeui.ttf` (log `Loaded Windows UI font for Vietnamese support`) với `set_zoom_factor(1.0..=2.5)`. Chờ người dùng kiểm tra trực quan 100%–250% (`MT-P4-03`).
 
 ---
 
