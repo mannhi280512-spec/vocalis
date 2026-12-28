@@ -14,10 +14,15 @@ core-common.workspace = true
 core-audio.workspace = true
 core-stt.workspace = true
 core-nlu.workspace = true
+core-input.workspace = true
+ui-overlay.workspace = true
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossbeam-channel = "0.5.17"
 hound = "3.5.1"
+notify = "9.0.1"
+notify-debouncer-mini = "0.8.0"
+toml = "1.2.3"
 tracing = "0.1.45"
 tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

@@ -1,0 +1,352 @@
+---
+source: crates/core-nlu/tests/grammar_snapshot.rs
+expression: report
+---
+=== Vi / Sleeping (2 entries) ===
+máy tính ơi
+[unk]
+
+=== Vi / Command (118 entries) ===
+bấm
+bắt đầu gõ
+chuyển cửa sổ
+chọn tất cả
+cuộn lên
+cuộn lên ba
+cuộn lên bảy
+cuộn lên bốn
+cuộn lên chín
+cuộn lên hai
+cuộn lên mười
+cuộn lên một
+cuộn lên năm
+cuộn lên sáu
+cuộn lên tám
+cuộn phải
+cuộn trái
+cuộn xuống
+cuộn xuống ba
+cuộn xuống bảy
+cuộn xuống bốn
+cuộn xuống chín
+cuộn xuống hai
+cuộn xuống mười
+cuộn xuống một
+cuộn xuống năm
+cuộn xuống sáu
+cuộn xuống tám
+cắt
+dán
+dừng lại
+enter
+giữ chuột
+hoàn tác
+hủy
+làm lại
+lên
+lên ba
+lên bảy
+lên bốn
+lên chín
+lên hai
+lên mười
+lên một
+lên năm
+lên sáu
+lên tám
+lưu
+lưới chuột
+lặp lại
+lặp lại ba lần
+lặp lại bảy lần
+lặp lại bốn lần
+lặp lại chín lần
+lặp lại hai lần
+lặp lại mười lần
+lặp lại một lần
+lặp lại năm lần
+lặp lại sáu lần
+lặp lại tám lần
+màn hình chính
+mở cài đặt
+mở notepad
+mở start
+nhả phím
+nhấp
+nhấp chuột
+nhấp phải
+nhấp đúp
+phóng to
+phải
+phải ba
+phải bảy
+phải bốn
+phải chín
+phải hai
+phải mười
+phải một
+phải năm
+phải sáu
+phải tám
+sao chép
+tab
+thoát
+thu nhỏ
+thả chuột
+tiếng anh
+tiếng việt
+trái
+trái ba
+trái bảy
+trái bốn
+trái chín
+trái hai
+trái mười
+trái một
+trái năm
+trái sáu
+trái tám
+xuống
+xuống ba
+xuống bảy
+xuống bốn
+xuống chín
+xuống dòng
+xuống hai
+xuống mười
+xuống một
+xuống năm
+xuống sáu
+xuống tám
+xóa
+xóa câu vừa rồi
+xóa từ
+đi ngủ
+đóng cửa sổ
+đọc trạng thái
+[unk]
+
+=== Vi / Dictation (9 entries) ===
+dừng gõ
+dừng lại
+hủy
+nhả phím
+tiếng anh
+tiếng việt
+xóa câu vừa rồi
+đi ngủ
+[unk]
+
+=== Vi / Grid (32 entries) ===
+ba
+bảy
+bấm
+bốn
+chín
+dừng lại
+giữ chuột
+hai
+hủy
+kéo
+màn hình ba
+màn hình bốn
+màn hình hai
+màn hình một
+một
+nhích lên
+nhích phải
+nhích trái
+nhích xuống
+nhả phím
+nhấp
+nhấp chuột
+nhấp phải
+nhấp đúp
+năm
+quay lại
+sáu
+thả
+thả chuột
+tám
+đi ngủ
+[unk]
+
+=== Vi / Confirm (6 entries) ===
+dừng lại
+hủy
+không
+nhả phím
+đồng ý
+[unk]
+
+=== En / Sleeping (2 entries) ===
+hey computer
+[unk]
+
+=== En / Command (115 entries) ===
+cancel
+click
+close window
+copy
+cut
+delete
+delete word
+double click
+down
+down eight
+down five
+down four
+down nine
+down one
+down seven
+down six
+down ten
+down three
+down two
+english
+enter
+escape
+go to sleep
+left
+left eight
+left five
+left four
+left nine
+left one
+left seven
+left six
+left ten
+left three
+left two
+maximize
+minimize
+mouse down
+mouse grid
+mouse up
+open notepad
+open settings
+open start
+paste
+read status
+redo
+release keys
+repeat
+repeat eight times
+repeat five times
+repeat four times
+repeat nine times
+repeat one times
+repeat seven times
+repeat six times
+repeat ten times
+repeat three times
+repeat two times
+right
+right click
+right eight
+right five
+right four
+right nine
+right one
+right seven
+right six
+right ten
+right three
+right two
+save
+scratch that
+scroll down
+scroll down eight
+scroll down five
+scroll down four
+scroll down nine
+scroll down one
+scroll down seven
+scroll down six
+scroll down ten
+scroll down three
+scroll down two
+scroll left
+scroll right
+scroll up
+scroll up eight
+scroll up five
+scroll up four
+scroll up nine
+scroll up one
+scroll up seven
+scroll up six
+scroll up ten
+scroll up three
+scroll up two
+select all
+show desktop
+start dictation
+stop
+switch window
+tab
+undo
+up
+up eight
+up five
+up four
+up nine
+up one
+up seven
+up six
+up ten
+up three
+up two
+vietnamese
+[unk]
+
+=== En / Dictation (9 entries) ===
+cancel
+english
+go to sleep
+release keys
+scratch that
+stop
+stop dictation
+vietnamese
+[unk]
+
+=== En / Grid (30 entries) ===
+back
+cancel
+click
+double click
+drag here
+eight
+five
+four
+go to sleep
+mark
+monitor four
+monitor one
+monitor three
+monitor two
+mouse down
+mouse up
+nine
+nudge down
+nudge left
+nudge right
+nudge up
+one
+release keys
+right click
+seven
+six
+stop
+three
+two
+[unk]
+
+=== En / Confirm (6 entries) ===
+cancel
+no
+release keys
+stop
+yes
+[unk]

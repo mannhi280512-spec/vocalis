@@ -67,6 +67,17 @@ pub enum AudioEvent {
     },
 }
 
+/// Loại âm beep phản hồi đa giác quan (ADR-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeepKind {
+    Wake,
+    Sleep,
+    Ok,
+    Unknown,
+    Error,
+}
+
 /// Độ tin cậy từng từ trả về từ Vosk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WordConf {

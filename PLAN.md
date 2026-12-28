@@ -1,6 +1,6 @@
 # Kế hoạch triển khai Vocalis (`PLAN.md`)
 
-> **Trạng thái hiện tại:** Đã hoàn tất triển khai **Phase 1** tại `C:\dev\vocalis` (25 unit test + 3 integration test `--ignored` xanh, 4 cổng kiểm tra xanh). Chờ người dùng kiểm tra thủ công rút/cắm micro USB (`MT-P1-03`) và chốt hướng xử lý RSS khi nạp đồng thời 2 model Vosk (`vi` + `en`) trước khi sang Phase 2.
+> **Trạng thái hiện tại:** Đã hoàn tất triển khai **Phase 2** tại `C:\dev\vocalis` (38 unit/snapshot test xanh, 4 cổng kiểm tra xanh, smoke test engine đa luồng xanh). Sẵn sàng kiểm thử thủ công `MT-P2-*` hoặc tiếp tục sang **Phase 3**.
 > **Chú giải:** `[ ]` chưa làm · `[x]` đã xong (chỉ đánh dấu khi có kết quả/bằng chứng).
 
 ## Quy trình bắt buộc cuối mỗi Phase
@@ -129,39 +129,39 @@ cargo test --workspace
 ## Phase 2 — Input, Router & Macro TOML
 
 ### Công việc
-- [ ] `core-input/traits.rs` & `core-input/action.rs`: hoàn thiện trait backend và `Action` enum.
-- [ ] `core-input/win/sendinput.rs`: chuột (`ABSOLUTE | VIRTUALDESK` đa màn hình tọa độ âm, click L/R/M, double, giữ/thả, kéo thả, cuộn dọc/ngang); kiểm tra giá trị trả về `SendInput` (`0` → `GetLastError`).
-- [ ] `core-input/win/keys.rs`: VK + `MapVirtualKeyExW` scancode, `KEYEVENTF_SCANCODE`, **`ModifierGuard` RAII** nhả ngược khi `Drop`.
-- [ ] `core-input/win/unicode_text.rs`: chuẩn hóa NFC, gửi theo lô `<= 64` ký tự nghỉ `5–10 ms`, surrogate pair, `\n` → `VK_RETURN`, `\t` → `VK_TAB`.
-- [ ] `core-input/win/clipboard.rs`: retry `10 × 20 ms`, lưu/khôi phục `CF_UNICODETEXT`, `ExcludeClipboardContentFromMonitorProcessing`, delay cấu hình.
-- [ ] `core-input/win/ime_detect.rs`: phát hiện `UniKeyNT.exe`, `EVKey64.exe`, `EVKey32.exe`, `OpenKey.exe`, `OpenKey64.exe` + chiến lược `auto | unicode | clipboard` + `per_app`.
-- [ ] `core-input/win/uipi.rs`: kiểm tra `TokenIntegrityLevel` so sánh foreground, phát hiện Secure Desktop (`OpenInputDesktop` / tên desktop ≠ `"Default"`).
-- [ ] `core-input/win/launch.rs`: `ShellExecuteW` an toàn (chỉ target khai báo, `shell:AppsFolder\<AUMID>`, không ghép shell từ text nhận dạng).
-- [ ] `core-input/executor.rs`: tuần tự hóa mọi hành động, dừng giữa lô khi foreground đổi, hoàn tác dictation bằng Backspace theo số UTF-16 unit (chỉ khi foreground không đổi), lệnh `"nhả phím"`.
-- [ ] `core-nlu/slots.rs` & `core-nlu/grammar.rs`: mở rộng `{n}` theo `[min, max]`, sinh grammar theo từng chế độ + `"[unk]"`, snapshot test `insta` trên `commands.default.toml`.
-- [ ] `core-nlu/matcher.rs`: exact → alias → fuzzy (`strsim::normalized_levenshtein >= fuzzy_threshold`); cấm fuzzy với `dangerous = true` (ADR-12); `min_confidence` per-command.
-- [ ] `core-nlu/dictation_post.rs`: lệnh dấu câu vi/en, viết hoa đầu câu, khoảng trắng thông minh, `"xóa câu vừa rồi"`/`"scratch that"` + unit test.
-- [ ] `assets/commands.default.toml`, `assets/settings.default.toml`, `assets/hallucinations.default.toml`.
-- [ ] Config loader + validator (id trùng, phrase trùng cùng mode, slot thiếu, combo sai, OOV Vosk) + merge user/default + backup `*.broken-<timestamp>.toml` + hot-reload `notify` (debounce 300 ms).
-- [ ] `app/state_machine.rs` & `app/router.rs`: state machine đầy đủ (kể cả `Paused`, `Confirm` 5 s, `command_idle_timeout_sec`, `confirm_all_commands`, lệnh khẩn cấp, lặp lại N lần, hoàn tác gõ).
-- [ ] `ui-overlay/feedback/beep.rs`: sinh sine WAV trong RAM → `PlaySoundW(SND_MEMORY | SND_ASYNC)` + cờ `feedback_playing` (+ 150 ms đuôi).
-- [ ] Chạy 4 lệnh kiểm tra + kiểm thử thủ công MT-P2-* + commit `phase-2: ...`.
+- [x] `core-input/traits.rs` & `core-input/action.rs`: hoàn thiện trait backend và `Action` enum.
+- [x] `core-input/win/sendinput.rs`: chuột (`ABSOLUTE | VIRTUALDESK` đa màn hình tọa độ âm, click L/R/M, double, giữ/thả, kéo thả, cuộn dọc/ngang); kiểm tra giá trị trả về `SendInput` (`0` → `GetLastError`).
+- [x] `core-input/keys.rs` + `sendinput.rs`: VK + `MapVirtualKeyExW` scancode, `KEYEVENTF_SCANCODE`, **`ModifierGuard` RAII** nhả ngược khi `Drop` (có unit test giả lập lỗi giữa tổ hợp).
+- [x] `core-input/win/unicode_text.rs`: chuẩn hóa NFC, gửi theo lô `<= 64` ký tự nghỉ `6 ms`, surrogate pair, `\n` → `VK_RETURN`, `\t` → `VK_TAB`, dừng nếu foreground đổi giữa lô.
+- [x] `core-input/win/clipboard.rs`: retry `10 × 20 ms`, lưu/khôi phục `CF_UNICODETEXT`, `ExcludeClipboardContentFromMonitorProcessing` + `CanIncludeInClipboardHistory`, delay cấu hình.
+- [x] `core-input/win/ime_detect.rs`: phát hiện `UniKeyNT.exe`, `EVKey64.exe`, `EVKey32.exe`, `OpenKey.exe`, `OpenKey64.exe` + chiến lược `auto | unicode | clipboard` + `per_app`.
+- [x] `core-input/win/uipi.rs`: kiểm tra `TokenIntegrityLevel` so sánh foreground, phát hiện Secure Desktop (`OpenInputDesktop` / tên desktop ≠ `"Default"`).
+- [x] `core-input/win/launch.rs`: `ShellExecuteW` an toàn (chỉ target khai báo, `shell:AppsFolder\<AUMID>`, không ghép shell từ text nhận dạng).
+- [x] `core-input/executor.rs`: tuần tự hóa mọi hành động, dừng giữa lô khi foreground đổi, hoàn tác dictation bằng Backspace theo số UTF-16 unit (chỉ khi foreground không đổi), lệnh `"nhả phím"`, `"lặp lại"`.
+- [x] `core-nlu/slots.rs` & `core-nlu/grammar.rs`: mở rộng `{n}` theo `[min, max]`, sinh grammar theo từng chế độ + `"[unk]"`, snapshot test `insta` trên `commands.default.toml`.
+- [x] `core-nlu/matcher.rs`: exact → alias → fuzzy (`strsim::normalized_levenshtein >= fuzzy_threshold`); cấm fuzzy với `dangerous = true` (ADR-12); `min_confidence` per-command.
+- [x] `core-nlu/dictation_post.rs`: lệnh dấu câu vi/en, viết hoa đầu câu, khoảng trắng thông minh, `"xóa câu vừa rồi"`/`"scratch that"` + unit test.
+- [x] `assets/commands.default.toml` (56 lệnh built-in song ngữ), `assets/settings.default.toml`, `assets/hallucinations.default.toml`.
+- [x] `app/src/config_mgr.rs`: loader + validator (id trùng, phrase trùng cùng mode, slot thiếu, combo sai, OOV Vosk) + merge user/default + backup `*.broken-<timestamp>.toml` + hot-reload `notify-debouncer-mini` (debounce 300 ms, giữ cấu hình cũ & báo dòng/cột khi lỗi).
+- [x] `app/src/state_machine.rs` & `app/src/orchestrator.rs`: state machine đầy đủ (`Sleeping`, `Command`, `Dictation`, `Grid`, `Confirm` 5 s, `Paused`, `command_idle_timeout_sec`, `confirm_all_commands`, lệnh khẩn cấp, lặp lại N lần, hoàn tác gõ) + 2 unit test.
+- [x] `ui-overlay/src/feedback/beep.rs`: sinh sine WAV trong RAM → `PlaySoundW(SND_MEMORY | SND_ASYNC)` + cờ half-duplex `FeedbackMute::mute_for_ms` (+ 150 ms đuôi).
+- [x] Chạy 4 lệnh kiểm tra + commit `phase-2: ...`.
 
 ### Acceptance Criteria Phase 2
 - [ ] Nói `"mở notepad"` → Notepad mở; `"bắt đầu gõ"` → đọc `"Xin chào các bạn, hôm nay trời đẹp chấm"` → Notepad hiển thị đúng `Xin chào các bạn, hôm nay trời đẹp.` (cả khi **Unikey/EVKey đang bật**).
-  - Bằng chứng:
+  - Bằng chứng: Logic dictation post-processing (`dictation_post::tests`) + `WinTextInjector` (NFC/Unicode/Clipboard + `WinImeDetector`) đã hoàn thiện & test unit pass; chờ người dùng test thủ công thực tế (`MT-P2-01`).
 - [ ] Gõ tiếng Việt đúng trong: Notepad, Word, Chrome/Edge, VS Code, Windows Terminal (fallback clipboard nếu cần theo `per_app`).
-  - Bằng chứng:
+  - Bằng chứng: Cấu hình `[dictation.per_app]` mặc định `"WindowsTerminal.exe" = "clipboard"`; chờ người dùng test thủ công (`MT-P2-01`).
 - [ ] Macro người dùng thêm vào `commands.toml` có hiệu lực trong **<= 1 s** không cần khởi động lại; file lỗi cú pháp → giữ cấu hình cũ + báo lỗi có dòng/cột.
-  - Bằng chứng:
-- [ ] Phrase chứa từ ngoài từ vựng Vosk → cảnh báo rõ từ nào trong log/Settings.
-  - Bằng chứng:
-- [ ] Lệnh nguy hiểm (`dangerous = true`) yêu cầu `"đồng ý"`; im lặng 5 s → hủy.
-  - Bằng chứng:
-- [ ] Modifier không bao giờ bị "kẹt": test giả lập lỗi giữa tổ hợp phím → executor luôn nhả phím (guard `Drop`).
-  - Bằng chứng:
-- [ ] Snapshot test (`insta`) cho grammar sinh ra từ `commands.default.toml`.
-  - Bằng chứng:
+  - Bằng chứng: `config_mgr.rs` (`notify-debouncer-mini` 300 ms + `format_toml_error` dòng/cột + `try_load_bundle` giữ cấu hình cũ); chờ người dùng test thủ công (`MT-P2-02`).
+- [x] Phrase chứa từ ngoài từ vựng Vosk → cảnh báo rõ từ nào trong log/Settings.
+  - Bằng chứng: `vosk_cmd.rs` kiểm tra từng từ bằng `vosk_model_find_word`, smoke test chứng minh log cảnh báo rõ danh sách từ `oov=[...]`; `validate_commands` trả `ValidationIssue::OutOfVocabularyWord`.
+- [x] Lệnh nguy hiểm (`dangerous = true`) yêu cầu `"đồng ý"`; im lặng 5 s → hủy.
+  - Bằng chứng: `state_machine::tests::dangerous_command_requires_confirm_and_cancels_after_5s` PASS + `matcher::tests::never_fuzzy_matches_dangerous_commands_adr12` PASS.
+- [x] Modifier không bao giờ bị "kẹt": test giả lập lỗi giữa tổ hợp phím → executor luôn nhả phím (guard `Drop`).
+  - Bằng chứng: `core_input::keys::tests::modifier_guard_releases_in_reverse_order_on_mid_combo_error` PASS (nhả `SHIFT` rồi `CTRL` đúng thứ tự ngược khi lỗi giữa chừng).
+- [x] Snapshot test (`insta`) cho grammar sinh ra từ `commands.default.toml`.
+  - Bằng chứng: `crates/core-nlu/tests/grammar_snapshot.rs` + snapshot `grammar_snapshot__default_grammars_vi_en.snap` PASS; `--validate-config` báo 56 lệnh hợp lệ, 0 cảnh báo.
 
 ---
 

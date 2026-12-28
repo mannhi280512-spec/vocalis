@@ -2,6 +2,10 @@
 
 //! Vocalis composition root (`vocalis.exe`).
 
+mod config_mgr;
+mod orchestrator;
+mod state_machine;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,7 +42,7 @@ enum LangArg {
     about = "Vocalis — Offline Bilingual Voice Control (VI/EN)"
 )]
 struct Cli {
-    /// Chạy chế độ lắng nghe debug (in sự kiện VAD + STT + độ trễ ra console).
+    /// Chạy chế độ lắng nghe debug (chỉ in sự kiện VAD + STT + độ trễ, không gửi phím/chuột).
     #[arg(long)]
     listen_debug: bool,
 
@@ -49,6 +53,10 @@ struct Cli {
     /// Liệt kê các thiết bị micro khả dụng trên hệ thống.
     #[arg(long)]
     list_devices: bool,
+
+    /// Kiểm tra hợp lệ `settings.toml` và `commands.toml` (kể cả từ OOV Vosk) rồi thoát.
+    #[arg(long)]
+    validate_config: bool,
 
     /// Thu âm mẫu WAV 16 kHz mono 16-bit PCM từ micro mặc định (chỉ ghi khi gọi rõ cờ — ADR-10).
     #[arg(long, value_name = "PATH.WAV")]
@@ -62,7 +70,7 @@ struct Cli {
     #[arg(long)]
     bench_whisper: bool,
 
-    /// Đường dẫn WAV 16kHz mono i16 tùy chọn cho `--bench-whisper` (mặc định dùng tín hiệu thử 5 s).
+    /// Đường dẫn WAV 16kHz mono i16 tùy chọn cho `--bench-whisper`.
     #[arg(long, value_name = "PATH.WAV")]
     bench_wav: Option<PathBuf>,
 
@@ -77,7 +85,7 @@ struct Cli {
 
 fn init_logging(paths: &VocalisPaths) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,core_audio=info,core_stt=info"));
+        .unwrap_or_else(|_| EnvFilter::new("info,core_audio=info,core_stt=info,core_input=info"));
 
     let _ = paths.ensure_dirs();
     let file_appender = tracing_appender::rolling::daily(paths.logs_dir(), "vocalis.log");
@@ -106,6 +114,10 @@ fn main() -> Result<()> {
         return cmd_list_devices();
     }
 
+    if cli.validate_config {
+        return cmd_validate_config(&paths);
+    }
+
     if let Some(out_path) = cli.record_fixture {
         return cmd_record_fixture(&out_path, cli.seconds);
     }
@@ -118,9 +130,20 @@ fn main() -> Result<()> {
         return cmd_listen_debug(&paths, cli.lang, cli.exit_after);
     }
 
+    orchestrator::run_engine(&paths, cli.exit_after)
+}
+
+fn cmd_validate_config(paths: &VocalisPaths) -> Result<()> {
+    config_mgr::ensure_default_files(paths)?;
+    let bundle = config_mgr::try_load_bundle(paths).map_err(|e| anyhow::anyhow!(e))?;
     println!(
-        "Vocalis (Phase 1). Dùng `--listen-debug`, `--list-devices`, `--bench-whisper`, hoặc `--record-fixture <path.wav>`."
+        "Config OK: {} lệnh hợp lệ, {} cảnh báo cấu trúc.",
+        bundle.commands.len(),
+        bundle.issues.len()
     );
+    for issue in &bundle.issues {
+        println!("  [WARN] {issue:?}");
+    }
     Ok(())
 }
 
@@ -196,13 +219,11 @@ fn cmd_bench_whisper(paths: &VocalisPaths, wav: Option<&Path>, tier: &str) -> Re
             );
         }
         let mut samples = reader.samples::<i16>().collect::<Result<Vec<_>, _>>()?;
-        // Cắt hoặc đệm đúng 5 giây cho micro-benchmark chuẩn nếu cần.
         if samples.len() < 16_000 * 5 {
             samples.resize(16_000 * 5, 0);
         }
         samples
     } else {
-        // 5 giây im lặng có xung nhẹ 440 Hz (đủ để đo chi phí encoder + decoder).
         (0..16_000 * 5)
             .map(|i| {
                 let s = (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 16_000.0).sin() * 0.05;

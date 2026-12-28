@@ -6,8 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+core-common.workspace = true
+strsim = "0.11.1"
 thiserror = "2.0.24"
 unicode-normalization = "0.1.26"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+insta = "1.49.0"

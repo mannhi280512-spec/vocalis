@@ -22,6 +22,8 @@ core-common = { path = "crates/core-common" }
 core-audio = { path = "crates/core-audio" }
 core-stt = { path = "crates/core-stt" }
 core-nlu = { path = "crates/core-nlu" }
+core-input = { path = "crates/core-input" }
+ui-overlay = { path = "crates/ui-overlay" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

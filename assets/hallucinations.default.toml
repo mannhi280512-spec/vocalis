@@ -1,0 +1,20 @@
+# Danh sách cụm hallucination mặc định cho Whisper (so khớp sau chuẩn hóa).
+min_audio_ms = 400
+max_no_speech_prob = 0.6
+min_avg_logprob = -1.0
+max_ngram_repeats = 3
+blacklist = [
+  "hãy subscribe cho kênh",
+  "hãy đăng ký kênh",
+  "đăng ký kênh để không bỏ lỡ",
+  "cảm ơn các bạn đã theo dõi",
+  "cảm ơn các bạn đã xem",
+  "cảm ơn đã theo dõi",
+  "ghiền mì gõ",
+  "thanks for watching",
+  "thank you for watching",
+  "please subscribe",
+  "like and subscribe",
+  "subtitles by",
+  "amara org",
+]

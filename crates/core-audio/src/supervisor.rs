@@ -56,6 +56,18 @@ impl FeedbackMute {
         self.playing.store(false, Ordering::Release);
     }
 
+    /// Tạm tắt đầu vào trong `duration_ms + 150 ms` đuôi (phù hợp cho âm beep bất đồng bộ).
+    pub fn mute_for_ms(&self, duration_ms: u64) {
+        if duration_ms == 0 {
+            return;
+        }
+        let now_ms = self.epoch.elapsed().as_millis() as u64;
+        let target = now_ms
+            .saturating_add(duration_ms)
+            .saturating_add(FEEDBACK_TAIL_MS);
+        self.mute_until_ms.fetch_max(target, Ordering::Release);
+    }
+
     #[must_use]
     pub fn is_muted(&self) -> bool {
         if self.playing.load(Ordering::Acquire) {

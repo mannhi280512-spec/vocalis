@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Ngôn ngữ cụ thể dùng cho nhận dạng và phản hồi.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Lang {
     Vi,

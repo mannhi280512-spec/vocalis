@@ -1,0 +1,63 @@
+# Cấu hình mặc định của Vocalis (sẽ được sao chép sang %APPDATA%\Vocalis\settings.toml nếu chưa có).
+schema_version = 1
+
+[general]
+ui_language = "vi"                 # vi | en
+wake_words = ["máy tính ơi", "hey computer"]
+sleep_words = ["đi ngủ", "go to sleep"]
+command_idle_timeout_sec = 30
+start_with_windows = false
+caretaker_pause_hotkey = "Ctrl+Alt+Shift+P"
+
+[audio]
+device_id = ""                     # rỗng = mặc định hệ thống
+fallback_to_default = true
+vad_sensitivity = 60               # 0..100
+vad_backend = "earshot"            # earshot | webrtc | silero
+hangover_ms_command = 500
+hangover_ms_dictation = 800
+preroll_ms = 300
+
+[recognition]
+command_languages = ["vi", "en"]
+wake_threshold = 0.75
+command_threshold = 0.60
+fuzzy_threshold = 0.85
+confirm_all_commands = false
+
+[dictation]
+language = "vi"                    # vi | en | auto
+whisper_model = "small-q5_1"       # base-q5_1 | small-q5_1 | phowhisper-small | custom
+whisper_threads = 0                # 0 = tự động
+whisper_idle_unload_minutes = 10
+inject_strategy = "auto"           # auto | unicode | clipboard
+clipboard_restore_delay_ms = 200
+auto_capitalize = true
+initial_prompt = ""
+
+[dictation.per_app]
+"WindowsTerminal.exe" = "clipboard"
+
+[feedback]
+beep = true
+tts = true
+tts_voice = ""
+volume = 0.6
+
+[overlay]
+position = "top-right"
+scale = 1.25
+high_contrast = true
+follow_system_high_contrast = true
+
+[grid]
+mode = "recursive3x3"              # recursive3x3 | dense
+dense_cols = 10
+dense_rows = 6
+min_cell_px = 12
+nudge_step_px = 8
+label_scale = 1.5
+line_color = "#FFFFFF"
+label_fg = "#FFFF00"
+label_bg = "#000000"
+opacity = 0.85

@@ -1,0 +1,423 @@
+# Bộ lệnh built-in song ngữ Việt-Anh của Vocalis (nhúng bằng include_str!).
+# Mọi từ đều đã được kiểm chứng có trong từ vựng vosk-model-small-vn-0.4 và en-us-0.15 (Phase 0).
+
+schema_version = 1
+
+# === 1. CHẾ ĐỘ & NGÔN NGỮ ===
+
+[[command]]
+id = "mode.sleep"
+phrases.vi = ["đi ngủ"]
+phrases.en = ["go to sleep"]
+modes = ["command", "dictation", "grid"]
+action = { type = "mode", to = "sleeping" }
+
+[[command]]
+id = "mode.dictation.start"
+phrases.vi = ["bắt đầu gõ"]
+phrases.en = ["start dictation"]
+modes = ["command"]
+action = { type = "mode", to = "dictation" }
+
+[[command]]
+id = "mode.dictation.stop"
+phrases.vi = ["dừng gõ"]
+phrases.en = ["stop dictation"]
+modes = ["dictation"]
+action = { type = "mode", to = "command" }
+
+[[command]]
+id = "lang.en"
+phrases.vi = ["tiếng anh"]
+phrases.en = ["english"]
+modes = ["command", "dictation"]
+action = { type = "language", to = "en" }
+
+[[command]]
+id = "lang.vi"
+phrases.vi = ["tiếng việt"]
+phrases.en = ["vietnamese"]
+modes = ["command", "dictation"]
+action = { type = "language", to = "vi" }
+
+# === 2. LỆNH KHẨN CẤP TOÀN CỤC ===
+
+[[command]]
+id = "emergency.stop"
+phrases.vi = ["dừng lại"]
+phrases.en = ["stop"]
+modes = ["command", "dictation", "grid", "confirm"]
+action = { type = "builtin", name = "stop" }
+
+[[command]]
+id = "emergency.cancel"
+phrases.vi = ["hủy"]
+phrases.en = ["cancel"]
+modes = ["command", "dictation", "grid", "confirm"]
+action = { type = "builtin", name = "cancel" }
+
+[[command]]
+id = "emergency.release_keys"
+phrases.vi = ["nhả phím"]
+phrases.en = ["release keys"]
+modes = ["command", "dictation", "grid", "confirm"]
+action = { type = "builtin", name = "release_keys" }
+
+# === 3. XÁC NHẬN ===
+
+[[command]]
+id = "confirm.yes"
+phrases.vi = ["đồng ý"]
+phrases.en = ["yes"]
+modes = ["confirm"]
+dangerous = true
+action = { type = "builtin", name = "confirm_yes" }
+
+[[command]]
+id = "confirm.no"
+phrases.vi = ["không"]
+phrases.en = ["no"]
+modes = ["confirm"]
+action = { type = "builtin", name = "confirm_no" }
+
+# === 4. CHUỘT ===
+
+[[command]]
+id = "mouse.click"
+phrases.vi = ["nhấp chuột", "nhấp", "bấm"]
+phrases.en = ["click"]
+modes = ["command", "grid"]
+action = { type = "click", button = "left", count = 1 }
+
+[[command]]
+id = "mouse.double_click"
+phrases.vi = ["nhấp đúp"]
+phrases.en = ["double click"]
+modes = ["command", "grid"]
+action = { type = "click", button = "left", count = 2 }
+
+[[command]]
+id = "mouse.right_click"
+phrases.vi = ["nhấp phải"]
+phrases.en = ["right click"]
+modes = ["command", "grid"]
+action = { type = "click", button = "right", count = 1 }
+
+[[command]]
+id = "mouse.down"
+phrases.vi = ["giữ chuột"]
+phrases.en = ["mouse down"]
+modes = ["command", "grid"]
+action = { type = "mouse_down", button = "left" }
+
+[[command]]
+id = "mouse.up"
+phrases.vi = ["thả chuột"]
+phrases.en = ["mouse up"]
+modes = ["command", "grid"]
+action = { type = "mouse_up", button = "left" }
+
+[[command]]
+id = "scroll.up"
+phrases.vi = ["cuộn lên {n}", "cuộn lên"]
+phrases.en = ["scroll up {n}", "scroll up"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 3 }
+action = { type = "scroll", direction = "up", amount = "{n}" }
+
+[[command]]
+id = "scroll.down"
+phrases.vi = ["cuộn xuống {n}", "cuộn xuống"]
+phrases.en = ["scroll down {n}", "scroll down"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 3 }
+action = { type = "scroll", direction = "down", amount = "{n}" }
+
+[[command]]
+id = "scroll.left"
+phrases.vi = ["cuộn trái"]
+phrases.en = ["scroll left"]
+modes = ["command"]
+action = { type = "scroll", direction = "left", amount = 3 }
+
+[[command]]
+id = "scroll.right"
+phrases.vi = ["cuộn phải"]
+phrases.en = ["scroll right"]
+modes = ["command"]
+action = { type = "scroll", direction = "right", amount = 3 }
+
+# === 5. LƯỚI CHUỘT & TINH CHỈNH NHANH (ADR-13) ===
+
+[[command]]
+id = "grid.open"
+phrases.vi = ["lưới chuột"]
+phrases.en = ["mouse grid"]
+modes = ["command"]
+action = { type = "mode", to = "grid" }
+
+[[command]]
+id = "grid.cell"
+phrases.vi = ["{n}"]
+phrases.en = ["{n}"]
+modes = ["grid"]
+slots.n = { kind = "number", min = 1, max = 9, default = 5 }
+action = { type = "grid", op = "select", value = "{n}" }
+
+[[command]]
+id = "grid.nudge_left"
+phrases.vi = ["nhích trái"]
+phrases.en = ["nudge left"]
+modes = ["grid"]
+action = { type = "grid", op = "nudge_left" }
+
+[[command]]
+id = "grid.nudge_right"
+phrases.vi = ["nhích phải"]
+phrases.en = ["nudge right"]
+modes = ["grid"]
+action = { type = "grid", op = "nudge_right" }
+
+[[command]]
+id = "grid.nudge_up"
+phrases.vi = ["nhích lên"]
+phrases.en = ["nudge up"]
+modes = ["grid"]
+action = { type = "grid", op = "nudge_up" }
+
+[[command]]
+id = "grid.nudge_down"
+phrases.vi = ["nhích xuống"]
+phrases.en = ["nudge down"]
+modes = ["grid"]
+action = { type = "grid", op = "nudge_down" }
+
+[[command]]
+id = "grid.back"
+phrases.vi = ["quay lại"]
+phrases.en = ["back"]
+modes = ["grid"]
+action = { type = "grid", op = "back" }
+
+[[command]]
+id = "grid.mark"
+phrases.vi = ["kéo"]
+phrases.en = ["mark"]
+modes = ["grid"]
+action = { type = "drag_mark" }
+
+[[command]]
+id = "grid.drag_here"
+phrases.vi = ["thả"]
+phrases.en = ["drag here"]
+modes = ["grid"]
+action = { type = "drag_drop" }
+
+[[command]]
+id = "grid.monitor"
+phrases.vi = ["màn hình {n}"]
+phrases.en = ["monitor {n}"]
+modes = ["grid"]
+slots.n = { kind = "number", min = 1, max = 4, default = 1 }
+action = { type = "grid", op = "monitor", value = "{n}" }
+
+# === 6. BÀN PHÍM ===
+
+[[command]]
+id = "key.enter"
+phrases.vi = ["enter", "xuống dòng"]
+phrases.en = ["enter"]
+modes = ["command"]
+action = { type = "key", combo = "Enter" }
+
+[[command]]
+id = "key.backspace"
+phrases.vi = ["xóa"]
+phrases.en = ["delete"]
+modes = ["command"]
+action = { type = "key", combo = "Backspace" }
+
+[[command]]
+id = "key.delete_word"
+phrases.vi = ["xóa từ"]
+phrases.en = ["delete word"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+Backspace" }
+
+[[command]]
+id = "key.tab"
+phrases.vi = ["tab"]
+phrases.en = ["tab"]
+modes = ["command"]
+action = { type = "key", combo = "Tab" }
+
+[[command]]
+id = "key.escape"
+phrases.vi = ["thoát"]
+phrases.en = ["escape"]
+modes = ["command"]
+action = { type = "key", combo = "Escape" }
+
+[[command]]
+id = "key.copy"
+phrases.vi = ["sao chép"]
+phrases.en = ["copy"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+C" }
+
+[[command]]
+id = "key.paste"
+phrases.vi = ["dán"]
+phrases.en = ["paste"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+V" }
+
+[[command]]
+id = "key.cut"
+phrases.vi = ["cắt"]
+phrases.en = ["cut"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+X" }
+
+[[command]]
+id = "key.undo"
+phrases.vi = ["hoàn tác"]
+phrases.en = ["undo"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+Z" }
+
+[[command]]
+id = "key.redo"
+phrases.vi = ["làm lại"]
+phrases.en = ["redo"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+Y" }
+
+[[command]]
+id = "key.select_all"
+phrases.vi = ["chọn tất cả"]
+phrases.en = ["select all"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+A" }
+
+[[command]]
+id = "key.save"
+phrases.vi = ["lưu"]
+phrases.en = ["save"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+S" }
+
+[[command]]
+id = "key.up"
+phrases.vi = ["lên {n}", "lên"]
+phrases.en = ["up {n}", "up"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 1 }
+action = { type = "key", combo = "Up", repeat = "{n}" }
+
+[[command]]
+id = "key.down"
+phrases.vi = ["xuống {n}", "xuống"]
+phrases.en = ["down {n}", "down"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 1 }
+action = { type = "key", combo = "Down", repeat = "{n}" }
+
+[[command]]
+id = "key.left"
+phrases.vi = ["trái {n}", "trái"]
+phrases.en = ["left {n}", "left"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 1 }
+action = { type = "key", combo = "Left", repeat = "{n}" }
+
+[[command]]
+id = "key.right"
+phrases.vi = ["phải {n}", "phải"]
+phrases.en = ["right {n}", "right"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 1 }
+action = { type = "key", combo = "Right", repeat = "{n}" }
+
+# === 7. CỬA SỔ ===
+
+[[command]]
+id = "window.switch"
+phrases.vi = ["chuyển cửa sổ"]
+phrases.en = ["switch window"]
+modes = ["command"]
+action = { type = "key", combo = "Alt+Tab" }
+
+[[command]]
+id = "window.minimize"
+phrases.vi = ["thu nhỏ"]
+phrases.en = ["minimize"]
+modes = ["command"]
+action = { type = "key", combo = "Win+Down" }
+
+[[command]]
+id = "window.maximize"
+phrases.vi = ["phóng to"]
+phrases.en = ["maximize"]
+modes = ["command"]
+action = { type = "key", combo = "Win+Up" }
+
+[[command]]
+id = "window.close"
+phrases.vi = ["đóng cửa sổ"]
+phrases.en = ["close window"]
+modes = ["command"]
+dangerous = true
+action = { type = "key", combo = "Alt+F4" }
+
+[[command]]
+id = "window.desktop"
+phrases.vi = ["màn hình chính"]
+phrases.en = ["show desktop"]
+modes = ["command"]
+action = { type = "key", combo = "Win+D" }
+
+[[command]]
+id = "window.start"
+phrases.vi = ["mở start"]
+phrases.en = ["open start"]
+modes = ["command"]
+action = { type = "key", combo = "Win" }
+
+# === 8. DICTATION UNDO & ỨNG DỤNG & KHÁC ===
+
+[[command]]
+id = "dictation.scratch_that"
+phrases.vi = ["xóa câu vừa rồi"]
+phrases.en = ["scratch that"]
+modes = ["command", "dictation"]
+action = { type = "builtin", name = "scratch_that" }
+
+[[command]]
+id = "app.open_notepad"
+phrases.vi = ["mở notepad"]
+phrases.en = ["open notepad"]
+modes = ["command"]
+action = { type = "launch", target = "notepad.exe" }
+
+[[command]]
+id = "app.open_settings"
+phrases.vi = ["mở cài đặt"]
+phrases.en = ["open settings"]
+modes = ["command"]
+action = { type = "builtin", name = "open_settings" }
+
+[[command]]
+id = "misc.repeat"
+phrases.vi = ["lặp lại {n} lần", "lặp lại"]
+phrases.en = ["repeat {n} times", "repeat"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 1 }
+action = { type = "repeat", times = "{n}" }
+
+[[command]]
+id = "misc.read_status"
+phrases.vi = ["đọc trạng thái"]
+phrases.en = ["read status"]
+modes = ["command"]
+action = { type = "builtin", name = "read_status" }
