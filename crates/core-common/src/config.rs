@@ -210,7 +210,7 @@ pub struct OverlaySettings {
 impl Default for OverlaySettings {
     fn default() -> Self {
         Self {
-            position: "top-right".to_string(),
+            position: "top-center".to_string(),
             scale: 1.25,
             theme: "liquid-glass-dark".to_string(),
             high_contrast: true,

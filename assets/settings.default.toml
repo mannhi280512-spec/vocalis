@@ -45,7 +45,7 @@ tts_voice = ""
 volume = 0.6
 
 [overlay]
-position = "top-right"
+position = "top-center"            # top-center (Dynamic Island) | top-right | top-left | bottom-right | bottom-left
 scale = 1.25
 theme = "liquid-glass-dark"        # liquid-glass-dark | liquid-glass-light | high-contrast
 high_contrast = true

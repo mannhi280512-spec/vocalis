@@ -327,6 +327,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
     let mut sleeping_since: Option<Instant> = Some(Instant::now());
     let mut eco_qos_active = false;
     let mut last_cmd_utterance: Option<Arc<[i16]>> = None;
+    let mut last_ui_rms_emit = Instant::now();
 
     loop {
         if let Some(dl) = deadline
@@ -340,16 +341,38 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
             recv(audio_rx) -> msg => {
                 let Ok(ev) = msg else { break };
                 match ev {
-                    AudioEvent::SpeechStart { .. } => {}
+                    AudioEvent::SpeechStart { .. } => {
+                        last_ui_rms_emit = Instant::now();
+                        ui.try_send(UiCmd::SetAudioActivity {
+                            rms: 0.22,
+                            speaking: true,
+                        });
+                    }
                     AudioEvent::Frames(frames) => {
+                        if last_ui_rms_emit.elapsed() >= Duration::from_millis(40) {
+                            let rms = compute_pcm_rms_i16(&frames);
+                            ui.try_send(UiCmd::SetAudioActivity {
+                                rms,
+                                speaking: true,
+                            });
+                            last_ui_rms_emit = Instant::now();
+                        }
                         let _ = cmd_stt_tx.try_send(CmdSttMsg::Frames(frames));
                     }
                     AudioEvent::SpeechDiscarded => {
                         let _ = cmd_stt_tx.try_send(CmdSttMsg::Reset);
+                        ui.try_send(UiCmd::SetAudioActivity {
+                            rms: 0.0,
+                            speaking: false,
+                        });
                         ui.try_send(UiCmd::SetPartial(String::new()));
                     }
                     AudioEvent::SpeechEnd { t, utterance } => {
                         let _ = cmd_stt_tx.send(CmdSttMsg::Finalize(t));
+                        ui.try_send(UiCmd::SetAudioActivity {
+                            rms: 0.0,
+                            speaking: false,
+                        });
                         if learn_session.is_none() {
                             let mode = sm.mode_summary();
                             if mode == ModeSummary::Dictation {
@@ -408,6 +431,14 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                     AudioEvent::Level { rms, vad } => {
                         if ipc_broadcaster.has_mic_level_subscriber() {
                             ipc_broadcaster.broadcast_mic_level(rms, vad);
+                        }
+                        if matches!(
+                            sm.mode_summary(),
+                            ModeSummary::Command | ModeSummary::Dictation | ModeSummary::Confirm
+                        ) && last_ui_rms_emit.elapsed() >= Duration::from_millis(40)
+                        {
+                            ui.try_send(UiCmd::SetAudioActivity { rms, speaking: vad });
+                            last_ui_rms_emit = Instant::now();
                         }
                     }
                 }
@@ -1732,4 +1763,17 @@ fn run_exec_loop(
             }
         }
     }
+}
+
+/// Tính nhanh mức RMS chuẩn hóa `0.0..=1.0` từ khung PCM 16-bit (dùng cho sóng âm Dynamic Island).
+fn compute_pcm_rms_i16(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sum_sq: f64 = 0.0;
+    for &s in samples {
+        let v = f64::from(s) / 32768.0;
+        sum_sq += v * v;
+    }
+    (sum_sq / samples.len() as f64).sqrt().clamp(0.0, 1.0) as f32
 }

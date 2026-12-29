@@ -35,6 +35,11 @@ pub enum UiCmd {
     SetPartial(String),
     SetLastCommand(String),
     SetMicStatus(MicStatus),
+    /// Cập nhật biên độ micro (RMS 0.0..=1.0) & trạng thái đang nói (~25 Hz khi đang nghe) cho Dynamic Island.
+    SetAudioActivity {
+        rms: f32,
+        speaking: bool,
+    },
     MoveStatusBar(OverlayPosition),
     ShowGrid {
         data: GridRenderData,
@@ -274,7 +279,11 @@ mod win_ui {
         let _com = ComStaGuard::init();
 
         let monitors = enum_monitors();
-        let primary = monitor_for_cursor(&monitors);
+        let primary = monitors
+            .iter()
+            .find(|m| m.is_primary)
+            .copied()
+            .unwrap_or_else(|| monitor_for_cursor(&monitors));
         let init_mode = opts.initial_status.mode;
         let init_lang = opts.initial_status.lang;
         let init_mic = opts.initial_status.mic_status.clone();
@@ -456,10 +465,14 @@ mod win_ui {
                 }
                 WM_DISPLAYCHANGE | WM_DPICHANGED => {
                     if !state_ptr.is_null() {
-                        // SAFETY: Cập nhật hình học Status Bar khi đổi màn hình / DPI.
+                        // SAFETY: Cập nhật hình học Status Bar trên màn hình chính khi đổi màn hình / DPI.
                         let st = unsafe { &mut *state_ptr };
                         let monitors = enum_monitors();
-                        let mon = monitor_for_cursor(&monitors);
+                        let mon = monitors
+                            .iter()
+                            .find(|m| m.is_primary)
+                            .copied()
+                            .unwrap_or_else(|| monitor_for_cursor(&monitors));
                         st.status_bar.set_monitor(mon);
                         let _ = st.event_tx.try_send(UiEvent::DisplayChanged);
                     }
@@ -568,10 +581,14 @@ mod win_ui {
                         tray.update_state(st.current_mode, st.current_lang, st.current_mic.clone());
                     }
                 }
+                UiCmd::SetAudioActivity { rms, speaking } => {
+                    st.status_bar.set_audio_activity(rms, speaking);
+                }
                 UiCmd::MoveStatusBar(pos) => {
                     st.status_bar.update(|s| s.position = pos, false);
                 }
                 UiCmd::ShowGrid { data, requested_at } => {
+                    st.status_bar.wake_activity();
                     st.grid.show(data);
                     let show_ms = requested_at.elapsed().as_secs_f64() * 1000.0;
                     debug!(show_ms = format!("{show_ms:.2}"), "Mouse Grid rendered");
@@ -652,6 +669,30 @@ mod win_ui {
                         max_show_ms = max_show_ms.max(dt);
                         st.grid.hide();
                     }
+                    // Kiểm tra thêm vòng đời vẽ Dynamic Island (Siri glow + sóng âm + clip region) không rò GDI.
+                    st.status_bar.update(
+                        |s| {
+                            s.mode = ModeSummary::Dictation;
+                            s.partial = "Kiểm thử Dynamic Island tiếng Việt có dấu".to_string();
+                            s.speaking = true;
+                            s.mic_rms = 0.45;
+                        },
+                        false,
+                    );
+                    for i in 0..20_u32 {
+                        let rms = ((i % 10) as f32) / 10.0;
+                        st.status_bar.set_audio_activity(rms, true);
+                    }
+                    st.status_bar.update(
+                        |s| {
+                            s.mode = ModeSummary::Sleeping;
+                            s.partial.clear();
+                            s.speaking = false;
+                            s.mic_rms = 0.0;
+                        },
+                        false,
+                    );
+
                     let gdi_after = current_gdi_object_count();
                     let _ = reply.send(SelfTestReport {
                         cycles,

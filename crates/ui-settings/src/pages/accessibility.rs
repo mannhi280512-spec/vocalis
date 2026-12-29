@@ -142,6 +142,7 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
                     .selected_text(&app.settings.overlay.position)
                     .show_ui(ui, |ui| {
                         for (val, label) in [
+                            ("top-center", "Giữa cạnh trên — Dynamic Island (mặc định)"),
                             ("top-right", "Trên phải (top-right)"),
                             ("top-left", "Trên trái (top-left)"),
                             ("bottom-right", "Dưới phải (bottom-right)"),
