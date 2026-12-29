@@ -6,6 +6,8 @@ pub mod general;
 pub mod language;
 pub mod models;
 
+use crate::theme::NavIcon;
+
 /// Các trang của cửa sổ Cài đặt Vocalis (đều chuyển được bằng chuột, bàn phím hoặc giọng nói).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPage {
@@ -39,6 +41,19 @@ impl SettingsPage {
             Self::Models => "Quản lý Model",
             Self::Accessibility => "Trợ năng & Lưới",
             Self::About => "Giới thiệu",
+        }
+    }
+
+    #[must_use]
+    pub fn icon(self) -> NavIcon {
+        match self {
+            Self::General => NavIcon::General,
+            Self::Audio => NavIcon::Audio,
+            Self::Language => NavIcon::Language,
+            Self::Commands => NavIcon::Commands,
+            Self::Models => NavIcon::Models,
+            Self::Accessibility => NavIcon::Accessibility,
+            Self::About => NavIcon::About,
         }
     }
 

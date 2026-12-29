@@ -1,5 +1,5 @@
-//! Trang Quản lý Model: hỗ trợ PhoWhisper (khuyên dùng cho tiếng Việt) + Whisper chuẩn,
-//! quét & chọn bất kỳ file `.bin` nào trên máy, nhập offline từ file (có kiểm tra SHA-256 tùy chọn),
+//! Trang Quản lý Model (Material 3 Expressive): PhoWhisper (khuyên dùng cho tiếng Việt) + Whisper chuẩn,
+//! quét & chọn bất kỳ file `.bin` nào trên máy, nhập offline từ file (có SHA-256 tùy chọn),
 //! tải model chính thức từ `models.manifest.toml` (HTTP Range resume) và chạy Benchmark RTF.
 
 use std::path::PathBuf;
@@ -10,139 +10,183 @@ use eframe::egui;
 
 use crate::app::SettingsApp;
 use crate::downloader::{import_whisper_model_from_file, start_manifest_download};
+use crate::theme::{
+    ChipTone, m3_card, m3_chip, m3_danger_button, m3_outlined_button, m3_page_header,
+    m3_primary_button, m3_progress_bar, m3_subcard, m3_switch, m3_tonal_button,
+};
 
 pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui, ctx: &egui::Context) {
-    ui.heading("Quản lý Model (PhoWhisper tiếng Việt & Whisper chuẩn)");
-    ui.add_space(6.0);
-    ui.label(
-        "• Model Vosk (chế độ Lệnh + Lưới chuột) hoạt động 100% offline.\n• Với Đọc chính tả tiếng Việt trên CPU tầm trung (i3/i5 không GPU rời): PhoWhisper (khuyên dùng cho tiếng Việt) — ưu tiên bản ggml-phowhisper-tiny-q5_1.bin hoặc ggml-phowhisper-base-q5_1.bin.",
+    let p = app.palette();
+    m3_page_header(
+        ui,
+        p,
+        "Quản lý Model (PhoWhisper & Whisper)",
+        "Model Vosk chạy lệnh 100% offline. Với Đọc chính tả tiếng Việt trên CPU tầm trung, PhoWhisper (khuyên dùng cho tiếng Việt) cho độ chính xác dấu vượt trội.",
     );
-    ui.add_space(8.0);
 
     // 1. Tiến trình tải đang chạy (nếu có)
     if let Some(dl) = &app.active_download {
-        ui.group(|ui| {
-            let pct = if dl.total > 0 {
-                (dl.downloaded as f32 / dl.total as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let label = if dl.verifying {
-                format!("Đang kiểm tra SHA-256 cho {}...", dl.model_name)
-            } else {
-                format!(
-                    "Đang tải {}: {:.1} / {:.1} MB ({:.0}%)",
-                    dl.model_name,
-                    dl.downloaded as f64 / 1_048_576.0,
-                    dl.total as f64 / 1_048_576.0,
-                    pct * 100.0
-                )
-            };
-            ui.add(egui::ProgressBar::new(pct).text(label).desired_height(32.0));
-            if ui
-                .button("Hủy tải (giữ phần đã tải để tiếp tục sau)")
-                .clicked()
-            {
-                dl.cancel.store(true, Ordering::Release);
-            }
-        });
-        ui.add_space(8.0);
+        m3_card(
+            ui,
+            p,
+            &format!("Đang tải model {}", dl.model_name),
+            None,
+            |ui| {
+                let pct = if dl.total > 0 {
+                    (dl.downloaded as f32 / dl.total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let label = if dl.verifying {
+                    format!("Đang kiểm tra SHA-256 cho {}...", dl.model_name)
+                } else {
+                    format!(
+                        "{:.1} / {:.1} MB ({:.0}%)",
+                        dl.downloaded as f64 / 1_048_576.0,
+                        dl.total as f64 / 1_048_576.0,
+                        pct * 100.0
+                    )
+                };
+                m3_progress_bar(ui, p, pct, &label);
+                ui.add_space(8.0);
+                if m3_danger_button(ui, p, "Hủy tải (giữ phần đã tải để tiếp tục sau)").clicked()
+                {
+                    dl.cancel.store(true, Ordering::Release);
+                }
+            },
+        );
     }
 
-    // 2. Các file model `.bin` hiện có trong thư mục whisper (chọn bất kỳ file nào làm model chính)
-    ui.group(|ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("Model Đọc chính tả (.bin) hiện có trên máy");
-            if ui.button("Quét lại thư mục").clicked() {
-                app.refresh_installed_whisper_models();
-                app.set_toast(format!(
-                    "Tìm thấy {} file model .bin trong thư mục whisper.",
-                    app.installed_whisper_models.len()
-                ));
-            }
-            if ui.button("Mở thư mục models\\whisper").clicked() {
-                let dir = app.paths.whisper_models_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                open_folder_in_explorer(&dir);
-            }
-        });
+    // 2. Các file model `.bin` hiện có trên máy
+    let installed_list = app.installed_whisper_models.clone();
+    let mut pick_model: Option<String> = None;
+    let mut rescan_clicked = false;
+    let mut open_dir_clicked = false;
 
-        ui.label(format!(
-            "Model đang chọn: {}  |  Thư mục cài đặt người dùng: {}",
+    m3_card(
+        ui,
+        p,
+        "Model Đọc chính tả (.bin) đã có trên máy",
+        Some(&format!(
+            "Model đang chọn: {}  ·  Thư mục: {}",
             app.settings.dictation.whisper_model,
             app.paths.whisper_models_dir().display()
-        ));
-        ui.add_space(4.0);
+        )),
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if m3_tonal_button(ui, p, "Quét lại thư mục").clicked() {
+                    rescan_clicked = true;
+                }
+                if m3_outlined_button(ui, p, "Mở thư mục models\\whisper").clicked() {
+                    open_dir_clicked = true;
+                }
+            });
+            ui.add_space(8.0);
 
-        let installed_list = app.installed_whisper_models.clone();
-        if installed_list.is_empty() {
-            ui.label(
-                "Chưa tìm thấy file .bin nào. Hãy chép file ggml-phowhisper-*.bin vào thư mục trên hoặc dùng nút Nhập model từ file ở bên dưới.",
-            );
-        } else {
-            let mut pick_model: Option<String> = None;
-            for item in &installed_list {
-                let is_active = model_matches_active(
-                    &app.settings.dictation.whisper_model,
-                    &item.file_name,
+            if installed_list.is_empty() {
+                ui.label(
+                    egui::RichText::new(
+                        "Chưa tìm thấy file .bin nào. Hãy chép file ggml-phowhisper-*.bin vào thư mục trên hoặc dùng thẻ Nhập model từ file ở bên dưới.",
+                    )
+                    .color(p.text_secondary),
                 );
-                ui.horizontal_wrapped(|ui| {
-                    let active_tag = if is_active { "[ĐANG DÙNG] " } else { "" };
-                    let pho_tag = if item.is_phowhisper {
-                        " · PhoWhisper (khuyên dùng cho tiếng Việt)"
-                    } else {
-                        ""
-                    };
-                    ui.strong(format!(
-                        "{active_tag}{} ({:.1} MB){pho_tag}",
-                        item.file_name,
-                        item.size_bytes as f64 / 1_048_576.0
-                    ));
-                    if !is_active && ui.button("Chọn làm model chính").clicked() {
-                        pick_model = Some(item.file_name.clone());
-                    }
-                });
+            } else {
+                for item in &installed_list {
+                    let is_active = model_matches_active(
+                        &app.settings.dictation.whisper_model,
+                        &item.file_name,
+                    );
+                    m3_subcard(ui, p, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&item.file_name);
+                            m3_chip(
+                                ui,
+                                p,
+                                &format!("{:.1} MB", item.size_bytes as f64 / 1_048_576.0),
+                                ChipTone::Neutral,
+                            );
+                            if is_active {
+                                m3_chip(ui, p, "ĐANG DÙNG", ChipTone::Primary);
+                            }
+                            if item.is_phowhisper {
+                                m3_chip(
+                                    ui,
+                                    p,
+                                    "★ PhoWhisper (khuyên dùng cho tiếng Việt)",
+                                    ChipTone::Success,
+                                );
+                            }
+                            if !is_active {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if m3_primary_button(ui, p, "Chọn làm model chính")
+                                            .clicked()
+                                        {
+                                            pick_model = Some(item.file_name.clone());
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    });
+                }
             }
-            if let Some(chosen) = pick_model {
-                app.select_whisper_model(&chosen);
-            }
-        }
-    });
+        },
+    );
 
-    ui.add_space(10.0);
+    if rescan_clicked {
+        app.refresh_installed_whisper_models();
+        app.set_toast(format!(
+            "Tìm thấy {} file model .bin trong thư mục whisper.",
+            app.installed_whisper_models.len()
+        ));
+    }
+    if open_dir_clicked {
+        let dir = app.paths.whisper_models_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        open_folder_in_explorer(&dir);
+    }
+    if let Some(chosen) = pick_model {
+        app.select_whisper_model(&chosen);
+    }
 
-    // 3. Nhập model PhoWhisper / Whisper từ file offline (USB / ổ đĩa máy)
-    ui.group(|ui| {
-        ui.strong("Nhập file model PhoWhisper / Whisper từ máy (Offline / USB)");
-        ui.label(
-            "Dán đường dẫn file `.bin` đã tải sẵn (ví dụ `D:\\ggml-phowhisper-base-q5_1.bin` hoặc `D:\\ggml-phowhisper-tiny-q5_1.bin`). File sẽ được chép an toàn vào `%LOCALAPPDATA%\\Vocalis\\models\\whisper\\`.",
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Đường dẫn file .bin:");
+    // 3. Nhập file model PhoWhisper / Whisper (Offline từ máy / USB)
+    m3_card(
+        ui,
+        p,
+        "Nhập file model PhoWhisper / Whisper từ máy (Offline / USB)",
+        Some(
+            "Hỗ trợ mọi file GGML .bin (vd ggml-phowhisper-base-q5_1.bin hoặc ggml-phowhisper-tiny-q5_1.bin) kèm kiểm tra SHA-256 tùy chọn.",
+        ),
+        |ui| {
+            ui.label("Đường dẫn file .bin trên máy / USB:");
             ui.add_sized(
-                [420.0, 44.0],
+                [ui.available_width().min(560.0), 44.0],
                 egui::TextEdit::singleline(&mut app.import_model_path)
                     .hint_text(r"D:\ggml-phowhisper-base-q5_1.bin"),
             );
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("SHA-256 kiểm chứng (tùy chọn):");
+            ui.add_space(4.0);
+            ui.label("SHA-256 kiểm chứng (tùy chọn — để trống nếu bỏ qua):");
             ui.add_sized(
-                [420.0, 44.0],
+                [ui.available_width().min(560.0), 44.0],
                 egui::TextEdit::singleline(&mut app.import_model_sha256)
-                    .hint_text("Để trống nếu bỏ qua, hoặc dán mã SHA-256 để xác minh toàn vẹn"),
+                    .hint_text("Dán mã SHA-256 để xác minh toàn vẹn file trước khi lưu"),
             );
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(
+            ui.add_space(4.0);
+            m3_switch(
+                ui,
+                p,
                 &mut app.auto_select_imported,
                 "Tự động chọn làm model chính sau khi nhập",
+                None,
             );
-            if ui.button("Nhập model từ file (Offline)").clicked() {
-                let p = PathBuf::from(app.import_model_path.trim().trim_matches('"'));
+            ui.add_space(6.0);
+            if m3_primary_button(ui, p, "Nhập model từ file (Offline)").clicked() {
+                let pth = PathBuf::from(app.import_model_path.trim().trim_matches('"'));
                 let exp_sha = app.import_model_sha256.trim();
                 let sha_opt = (!exp_sha.is_empty()).then_some(exp_sha);
-                match import_whisper_model_from_file(&p, &app.paths, sha_opt) {
+                match import_whisper_model_from_file(&pth, &app.paths, sha_opt) {
                     Ok((dst, sha)) => {
                         let fname = dst
                             .file_name()
@@ -164,76 +208,94 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui, ctx: &egui::Context) {
                     }
                 }
             }
-        });
-    });
+        },
+    );
 
-    ui.add_space(10.0);
-    ui.separator();
-
-    // 4. Danh sách model chuẩn trong manifest (PhoWhisper + Whisper + Vosk)
-    ui.heading("Danh mục model trong manifest");
+    // 4. Danh mục model trong manifest
     let manifest = app.manifest.clone();
     let mut download_target = None;
     let mut select_from_manifest: Option<String> = None;
 
-    for m in &manifest {
-        let installed = m.is_installed(&app.paths);
-        ui.group(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                let badge = if installed {
-                    "[ĐÃ CÀI]"
-                } else {
-                    "[CHƯA CÓ]"
-                };
-                let rec_badge = if m.is_phowhisper() {
-                    if m.recommended {
-                        " ★ PhoWhisper (khuyên dùng cho tiếng Việt)"
-                    } else {
-                        " · PhoWhisper (tiếng Việt)"
-                    }
-                } else {
-                    ""
-                };
-                ui.strong(format!(
-                    "{badge} {} ({} / {}){rec_badge}",
-                    m.name, m.kind, m.lang
-                ));
-                ui.label(format!(
-                    "~{:.1} MB · License: {}",
-                    m.size_bytes as f64 / 1_048_576.0,
-                    m.license
-                ));
-            });
-
-            if let Some(desc) = &m.description {
-                ui.label(desc);
-            }
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Đường dẫn: {}", m.local_path(&app.paths).display()));
-                if m.kind == "whisper" {
-                    if installed && ui.button("Chọn làm model chính").clicked() {
-                        select_from_manifest = Some(m.display_filename());
-                    }
-                    if m.is_downloadable() && app.active_download.is_none() {
-                        let btn_label = if installed {
-                            "Tải lại & kiểm tra SHA-256"
-                        } else {
-                            "Tải model (có Resume)"
-                        };
-                        if ui.button(btn_label).clicked() {
-                            download_target = Some(m.clone());
-                        }
-                    } else if !m.is_downloadable() {
-                        ui.label(
-                            "(Nguồn GGML cộng đồng — vui lòng nhập file .bin offline ở mục trên)",
+    m3_card(
+        ui,
+        p,
+        "Danh mục model chuẩn (Manifest)",
+        Some("Chỉ cho phép tải trực tiếp từ URL đã kiểm định trong models.manifest.toml."),
+        |ui| {
+            for m in &manifest {
+                let installed = m.is_installed(&app.paths);
+                m3_subcard(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&m.name);
+                        m3_chip(
+                            ui,
+                            p,
+                            if installed { "ĐÃ CÀI" } else { "CHƯA CÓ" },
+                            if installed {
+                                ChipTone::Success
+                            } else {
+                                ChipTone::Neutral
+                            },
                         );
+                        m3_chip(
+                            ui,
+                            p,
+                            &format!(
+                                "{} · ~{:.1} MB · {}",
+                                m.lang,
+                                m.size_bytes as f64 / 1_048_576.0,
+                                m.license
+                            ),
+                            ChipTone::Neutral,
+                        );
+                        if m.is_phowhisper() {
+                            m3_chip(
+                                ui,
+                                p,
+                                if m.recommended {
+                                    "★ PhoWhisper (khuyên dùng cho tiếng Việt)"
+                                } else {
+                                    "PhoWhisper (tiếng Việt)"
+                                },
+                                ChipTone::Primary,
+                            );
+                        }
+                    });
+
+                    if let Some(desc) = &m.description {
+                        ui.label(egui::RichText::new(desc).size(13.0).color(p.text_secondary));
                     }
-                }
-            });
-        });
-        ui.add_space(4.0);
-    }
+
+                    ui.horizontal_wrapped(|ui| {
+                        if m.kind == "whisper" {
+                            if installed && m3_primary_button(ui, p, "Chọn làm model chính").clicked()
+                            {
+                                select_from_manifest = Some(m.display_filename());
+                            }
+                            if m.is_downloadable() && app.active_download.is_none() {
+                                let btn_label = if installed {
+                                    "Tải lại & kiểm tra SHA-256"
+                                } else {
+                                    "Tải model (có Resume)"
+                                };
+                                if m3_tonal_button(ui, p, btn_label).clicked() {
+                                    download_target = Some(m.clone());
+                                }
+                            } else if !m.is_downloadable() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Nguồn GGML cộng đồng — vui lòng nhập file .bin offline ở thẻ trên",
+                                    )
+                                    .size(12.5)
+                                    .color(p.text_secondary),
+                                );
+                            }
+                        }
+                    });
+                });
+            }
+        },
+    );
 
     if let Some(fname) = select_from_manifest {
         app.select_whisper_model(&fname);
@@ -251,40 +313,49 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         }
     }
 
-    ui.add_space(10.0);
-    ui.separator();
-
     // 5. Micro-benchmark RTF
-    ui.heading("Đo hiệu năng CPU (Micro-Benchmark 5 giây)");
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Chạy Benchmark RTF với model hiện tại").clicked() {
-            if app.ipc.is_connected() {
-                let model = app.settings.dictation.whisper_model.clone();
-                let id = app.ipc.send(IpcCommand::RunBenchmark { model });
-                app.pending.track(id, "benchmark");
-                app.benchmark_running = true;
-                app.set_toast(
-                    "Đang chạy micro-benchmark Whisper/PhoWhisper (có thể mất vài giây)...",
-                );
-            } else {
-                app.set_toast("Cần mở vocalis.exe để chạy benchmark trên engine.");
-            }
-        }
-        if app.benchmark_running {
-            ui.label("Đang giải mã mẫu âm thanh 5 giây...");
-        }
-    });
+    m3_card(
+        ui,
+        p,
+        "Đo hiệu năng CPU (Micro-Benchmark 5 giây)",
+        Some("Đo tốc độ giải mã thực tế (RTF) của model đang chọn trên CPU máy bạn."),
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if m3_tonal_button(ui, p, "Chạy Benchmark RTF ngay").clicked() {
+                    if app.ipc.is_connected() {
+                        let model = app.settings.dictation.whisper_model.clone();
+                        let id = app.ipc.send(IpcCommand::RunBenchmark { model });
+                        app.pending.track(id, "benchmark");
+                        app.benchmark_running = true;
+                        app.set_toast(
+                            "Đang chạy micro-benchmark Whisper/PhoWhisper (có thể mất vài giây)...",
+                        );
+                    } else {
+                        app.set_toast("Cần mở vocalis.exe để chạy benchmark trên engine.");
+                    }
+                }
+                if app.benchmark_running {
+                    m3_chip(ui, p, "Đang giải mã mẫu 5 giây...", ChipTone::Primary);
+                }
+            });
 
-    if let Some(res) = &app.last_benchmark {
-        ui.add_space(4.0);
-        ui.group(|ui| {
-            ui.label(format!(
-                "Model: {} · RTF = {:.3} (thời gian giải mã: {} ms)",
-                res.model, res.rtf, res.elapsed_ms
-            ));
-            ui.strong(format!("Gợi ý tự động: {}", res.recommend));
-        });
-    }
+            if let Some(res) = &app.last_benchmark {
+                ui.add_space(6.0);
+                m3_subcard(ui, p, |ui| {
+                    ui.label(format!(
+                        "Model: {}  ·  RTF = {:.3}  ·  Thời gian giải mã: {} ms",
+                        res.model, res.rtf, res.elapsed_ms
+                    ));
+                    m3_chip(
+                        ui,
+                        p,
+                        &format!("Gợi ý tự động: {}", res.recommend),
+                        ChipTone::Success,
+                    );
+                });
+            }
+        },
+    );
 }
 
 fn model_matches_active(configured: &str, file_name: &str) -> bool {

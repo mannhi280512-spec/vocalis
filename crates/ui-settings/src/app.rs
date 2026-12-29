@@ -19,7 +19,10 @@ use crate::downloader::{
 };
 use crate::ipc_client::{IpcClient, IpcUiMsg, PendingRequests};
 use crate::pages::{self, SettingsPage};
-use crate::theme::{ThemeKind, apply_theme, install_vietnamese_fonts};
+use crate::theme::{
+    ChipTone, M3Palette, ThemeKind, apply_theme, install_vietnamese_fonts, m3_chip, m3_nav_item,
+    m3_outlined_button, m3_primary_button,
+};
 
 const DEFAULT_COMMANDS_TOML: &str = include_str!("../../../assets/commands.default.toml");
 
@@ -266,12 +269,9 @@ impl SettingsApp {
         let manifest = load_manifest();
         let installed_whisper_models = scan_installed_whisper_models(&paths);
 
-        let theme = if settings.overlay.high_contrast {
-            ThemeKind::HighContrast
-        } else {
-            ThemeKind::Dark
-        };
-        let ui_scale = 1.15;
+        // Mặc định Dark Expressive (Material 3 Expressive); giữ tùy chọn Light Expressive & High Contrast trong trang Trợ năng.
+        let theme = ThemeKind::DarkExpressive;
+        let ui_scale = 1.1;
         apply_theme(&cc.egui_ctx, theme, ui_scale);
 
         let wake_words_buf = settings.general.wake_words.join(", ");
@@ -321,6 +321,11 @@ impl SettingsApp {
             toast: None,
             exit_deadline: exit_after_secs.map(|s| Instant::now() + Duration::from_secs(s)),
         }
+    }
+
+    #[must_use]
+    pub fn palette(&self) -> M3Palette {
+        self.theme.palette()
     }
 
     pub fn set_toast(&mut self, msg: impl Into<String>) {
@@ -695,79 +700,135 @@ impl eframe::App for SettingsApp {
         self.poll_download();
         self.update_mic_subscription_and_calibration();
 
-        // Thanh trên cùng: trạng thái kết nối + nút Lưu & Đóng
-        egui::Panel::top("vocalis_top_bar").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Vocalis — Cài đặt");
-                let conn_txt = if self.ipc.is_connected() {
-                    if let Some(st) = &self.engine_status {
-                        format!(
-                            "[ĐÃ KẾT NỐI ENGINE · {:?} · {}]",
-                            st.mode,
-                            st.ui_language.as_code().to_uppercase()
-                        )
-                    } else {
-                        "[ĐÃ KẾT NỐI ENGINE]".to_string()
-                    }
-                } else {
-                    "[NGOẠI TUYẾN — vocalis.exe chưa chạy]".to_string()
-                };
-                ui.label(conn_txt);
+        let p = self.palette();
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Đóng").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    let save_label = if self.dirty {
-                        "Lưu & Áp dụng *"
+        // Thanh trên cùng (Material 3 Top App Bar)
+        egui::Panel::top("vocalis_top_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.rail_bg)
+                    .stroke(egui::Stroke::new(1.0, p.outline_subtle))
+                    .inner_margin(egui::Margin::symmetric(20, 12)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Vocalis")
+                            .size(20.0)
+                            .strong()
+                            .color(p.primary),
+                    );
+                    ui.label(
+                        egui::RichText::new("Cài đặt")
+                            .size(18.0)
+                            .color(p.text_primary),
+                    );
+                    ui.add_space(6.0);
+
+                    if self.ipc.is_connected() {
+                        let txt = if let Some(st) = &self.engine_status {
+                            format!(
+                                "● Đã kết nối · {:?} · {}",
+                                st.mode,
+                                st.ui_language.as_code().to_uppercase()
+                            )
+                        } else {
+                            "● Đã kết nối Engine".to_string()
+                        };
+                        m3_chip(ui, p, &txt, ChipTone::Success);
                     } else {
-                        "Lưu & Áp dụng"
-                    };
-                    if ui.button(save_label).clicked() {
-                        self.save_all();
+                        m3_chip(
+                            ui,
+                            p,
+                            "○ Ngoại tuyến — vocalis.exe chưa chạy",
+                            ChipTone::Neutral,
+                        );
                     }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if m3_outlined_button(ui, p, "Đóng").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        let save_label = if self.dirty {
+                            "Lưu & Áp dụng ●"
+                        } else {
+                            "Lưu & Áp dụng"
+                        };
+                        if m3_primary_button(ui, p, save_label).clicked() {
+                            self.save_all();
+                        }
+                    });
                 });
             });
-        });
 
-        // Thanh thông báo trạng thái dưới cùng
-        egui::Panel::bottom("vocalis_bottom_bar").show(ui, |ui| {
-            let msg = match &self.toast {
-                Some((text, until)) if Instant::now() < *until => text.as_str(),
-                _ => "Sẵn sàng. Mọi thao tác đều hỗ trợ giọng nói + Lưới chuột + Narrator (AccessKit).",
-            };
-            ui.label(msg);
-        });
-
-        // Menu điều hướng bên trái (các nút lớn >= 44 px)
-        egui::Panel::left("vocalis_nav_panel")
-            .default_size(210.0)
-            .resizable(false)
+        // Thanh thông báo trạng thái dưới cùng (Material 3 Expressive footer)
+        egui::Panel::bottom("vocalis_bottom_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.rail_bg)
+                    .stroke(egui::Stroke::new(1.0, p.outline_subtle))
+                    .inner_margin(egui::Margin::symmetric(20, 10)),
+            )
             .show(ui, |ui| {
-                ui.add_space(6.0);
+                let (msg, is_toast) = match &self.toast {
+                    Some((text, until)) if Instant::now() < *until => (text.as_str(), true),
+                    _ => (
+                        "Sẵn sàng · Hỗ trợ điều khiển 100% bằng giọng nói, Mouse Grid và Narrator (AccessKit).",
+                        false,
+                    ),
+                };
+                ui.label(
+                    egui::RichText::new(msg)
+                        .size(13.0)
+                        .color(if is_toast { p.primary } else { p.text_secondary }),
+                );
+            });
+
+        // Thanh điều hướng bên trái (Android 17 Navigation Rail / Sidebar dạng pill)
+        egui::Panel::left("vocalis_nav_panel")
+            .default_size(240.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.rail_bg)
+                    .stroke(egui::Stroke::new(1.0, p.outline_subtle))
+                    .inner_margin(egui::Margin::symmetric(12, 16)),
+            )
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("DANH MỤC")
+                        .size(11.5)
+                        .strong()
+                        .color(p.text_secondary),
+                );
+                ui.add_space(8.0);
                 for page in SettingsPage::ALL {
                     let selected = self.page == *page;
-                    let btn = egui::Button::new(page.label())
-                        .min_size(egui::vec2(ui.available_width(), 46.0))
-                        .selected(selected);
-                    if ui.add(btn).clicked() {
+                    if m3_nav_item(ui, p, page.icon(), page.label(), selected).clicked() {
                         self.page = *page;
                     }
+                    ui.add_space(4.0);
                 }
             });
 
-        // Nội dung trang trung tâm
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| match self.page {
-                SettingsPage::General => pages::general::show(self, ui),
-                SettingsPage::Audio => pages::audio::show(self, ui),
-                SettingsPage::Language => pages::language::show(self, ui),
-                SettingsPage::Commands => pages::commands::show(self, ui),
-                SettingsPage::Models => pages::models::show(self, ui, &ctx),
-                SettingsPage::Accessibility => pages::accessibility::show(self, ui),
-                SettingsPage::About => pages::about::show(self, ui),
+        // Nội dung trang trung tâm với lề thoáng
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(p.canvas)
+                    .inner_margin(egui::Margin::symmetric(24, 18)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| match self.page {
+                    SettingsPage::General => pages::general::show(self, ui),
+                    SettingsPage::Audio => pages::audio::show(self, ui),
+                    SettingsPage::Language => pages::language::show(self, ui),
+                    SettingsPage::Commands => pages::commands::show(self, ui),
+                    SettingsPage::Models => pages::models::show(self, ui, &ctx),
+                    SettingsPage::Accessibility => pages::accessibility::show(self, ui),
+                    SettingsPage::About => pages::about::show(self, ui),
+                });
             });
-        });
     }
 }
 

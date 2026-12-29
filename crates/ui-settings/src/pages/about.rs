@@ -1,27 +1,46 @@
-//! Trang Giới thiệu: phiên bản, cam kết 100% offline & quyền riêng tư, đường dẫn thư mục và giấy phép.
+//! Trang Giới thiệu (Material 3 Expressive): phiên bản, cam kết 100% offline & quyền riêng tư,
+//! đường dẫn dữ liệu và giấy phép mã nguồn mở.
 
 use eframe::egui;
 
 use crate::app::SettingsApp;
+use crate::theme::{ChipTone, m3_card, m3_chip, m3_page_header};
 
 pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
-    ui.heading("Giới thiệu Vocalis");
-    ui.add_space(8.0);
+    let p = app.palette();
+    m3_page_header(
+        ui,
+        p,
+        "Giới thiệu Vocalis",
+        "Phần mềm điều khiển máy tính bằng giọng nói 100% offline, song ngữ Việt–Anh dành cho trợ năng (Assistive Technology).",
+    );
 
-    ui.label(format!("Phiên bản: Vocalis v{}", env!("CARGO_PKG_VERSION")));
-    ui.label("Phần mềm điều khiển máy tính bằng giọng nói 100% offline, song ngữ Việt–Anh dành cho trợ năng (Assistive Technology).");
-
-    ui.add_space(10.0);
-    ui.group(|ui| {
-        ui.label("Cam kết quyền riêng tư:");
-        ui.label("• Tiến trình engine vocalis.exe không bao giờ kết nối Internet, không gửi telemetry.");
-        ui.label("• Không lưu trữ âm thanh người dùng trừ khi bật rõ cờ debug --record-debug / --record-fixture.");
-        ui.label("• Kết nối mạng chỉ được dùng trong cửa sổ Cài đặt này khi bạn chủ động bấm Tải Model.");
+    m3_card(ui, p, "Thông tin phiên bản", None, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            m3_chip(
+                ui,
+                p,
+                &format!("Vocalis v{}", env!("CARGO_PKG_VERSION")),
+                ChipTone::Primary,
+            );
+            m3_chip(ui, p, "100% Offline Engine", ChipTone::Success);
+            m3_chip(ui, p, "MIT OR Apache-2.0", ChipTone::Neutral);
+        });
     });
 
-    ui.add_space(10.0);
-    ui.group(|ui| {
-        ui.label("Thư mục dữ liệu trên máy:");
+    m3_card(
+        ui,
+        p,
+        "Cam kết quyền riêng tư tuyệt đối",
+        None,
+        |ui| {
+            ui.label("• Tiến trình chính vocalis.exe không chứa thư viện HTTP/TLS, không kết nối Internet, không telemetry.");
+            ui.label("• Không bao giờ lưu trữ âm thanh người dùng trừ khi bật rõ cờ debug --record-debug / --record-fixture.");
+            ui.label("• Kết nối mạng chỉ được sử dụng trong cửa sổ Cài đặt này khi bạn chủ động bấm Tải Model từ manifest.");
+        },
+    );
+
+    m3_card(ui, p, "Thư mục dữ liệu trên máy", None, |ui| {
         ui.label(format!(
             "• Cấu hình (TOML): {}",
             app.paths.config_dir.display()
@@ -31,7 +50,7 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
             app.paths.vosk_models_dir().display()
         ));
         ui.label(format!(
-            "• Model Whisper: {}",
+            "• Model Whisper / PhoWhisper: {}",
             app.paths.whisper_models_dir().display()
         ));
         ui.label(format!(
@@ -40,12 +59,10 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
         ));
     });
 
-    ui.add_space(10.0);
-    ui.group(|ui| {
-        ui.label("Thành phần mã nguồn mở chính:");
+    m3_card(ui, p, "Thành phần mã nguồn mở chính", None, |ui| {
         ui.label("• Vosk / Kaldi (Apache-2.0) — nhận dạng lệnh streaming với grammar động.");
-        ui.label("• whisper.cpp / whisper-rs (MIT) — nhận dạng đọc chính tả tiếng Việt có dấu.");
-        ui.label("• earshot (MIT/Apache-2.0) — VAD thuần Rust 2 tầng.");
+        ui.label("• whisper.cpp / whisper-rs (MIT) & VinAI PhoWhisper (BSD-3-Clause) — đọc chính tả tiếng Việt có dấu.");
+        ui.label("• earshot (MIT/Apache-2.0) — VAD thuần Rust 2 tầng siêu nhẹ.");
         ui.label("• egui / eframe + AccessKit (MIT/Apache-2.0) — giao diện Cài đặt hỗ trợ Narrator/NVDA.");
     });
 }
