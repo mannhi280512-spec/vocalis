@@ -69,13 +69,21 @@ enum CmdSttOut {
 }
 
 enum DictMsg {
-    Utterance { pcm: Arc<[i16]>, lang: LangChoice },
+    Utterance {
+        pcm: Arc<[i16]>,
+        lang: LangChoice,
+        for_command_fallback: bool,
+    },
+    UpdateConfig(WhisperConfig),
     CheckIdle,
     Shutdown,
 }
 
 enum DictOut {
-    Result { text: String },
+    Result {
+        text: String,
+        for_command_fallback: bool,
+    },
     Error(String),
 }
 
@@ -127,6 +135,25 @@ impl GridSession {
             &settings.grid,
             settings.overlay.follow_system_high_contrast,
         )
+    }
+}
+
+fn build_whisper_config(paths: &VocalisPaths, bundle: &ConfigBundle) -> WhisperConfig {
+    let whisper_path =
+        ModelsManifest::resolve_whisper_path(paths, &bundle.settings.dictation.whisper_model)
+            .unwrap_or_else(|| {
+                paths
+                    .whisper_models_dir()
+                    .join(ModelsManifest::whisper_filename(
+                        &bundle.settings.dictation.whisper_model,
+                    ))
+            });
+    WhisperConfig {
+        model_path: whisper_path,
+        threads: bundle.settings.dictation.whisper_threads,
+        initial_prompt: bundle.settings.dictation.initial_prompt.clone(),
+        idle_unload_minutes: bundle.settings.dictation.whisper_idle_unload_minutes,
+        hallucination: bundle.hallucinations.clone(),
     }
 }
 
@@ -245,23 +272,8 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
         .spawn(move || run_cmd_stt_loop(cmd_recs, cmd_stt_rx, cmd_out_tx, ui_cmd_wd, ui_lang_init))
         .context("Failed to spawn stt-cmd thread")?;
 
-    // 5. Thread Dictation STT (Whisper lazy-load + watchdog khởi động lại khi panic).
-    let whisper_path =
-        ModelsManifest::resolve_whisper_path(paths, &bundle.settings.dictation.whisper_model)
-            .unwrap_or_else(|| {
-                paths
-                    .whisper_models_dir()
-                    .join(ModelsManifest::whisper_filename(
-                        &bundle.settings.dictation.whisper_model,
-                    ))
-            });
-    let whisper_cfg = WhisperConfig {
-        model_path: whisper_path,
-        threads: bundle.settings.dictation.whisper_threads,
-        initial_prompt: bundle.settings.dictation.initial_prompt.clone(),
-        idle_unload_minutes: bundle.settings.dictation.whisper_idle_unload_minutes,
-        hallucination: bundle.hallucinations.clone(),
-    };
+    // 5. Thread Dictation STT (Whisper / PhoWhisper lazy-load + hot-reload + watchdog).
+    let whisper_cfg = build_whisper_config(paths, &bundle);
     let whisper_loaded_bg = Arc::clone(&whisper_loaded);
     let ui_dict_wd = ui.clone();
     let stt_dict_thread = thread::Builder::new()
@@ -313,6 +325,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
     let mut last_whisper_idle_check = Instant::now();
     let mut sleeping_since: Option<Instant> = Some(Instant::now());
     let mut eco_qos_active = false;
+    let mut last_cmd_utterance: Option<Arc<[i16]>> = None;
 
     loop {
         if let Some(dl) = deadline
@@ -336,17 +349,34 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                     }
                     AudioEvent::SpeechEnd { t, utterance } => {
                         let _ = cmd_stt_tx.send(CmdSttMsg::Finalize(t));
-                        if learn_session.is_none()
-                            && sm.mode_summary() == ModeSummary::Dictation
-                            && dict_tx
-                                .try_send(DictMsg::Utterance {
-                                    pcm: utterance,
-                                    lang: sm.dictation_lang(),
-                                })
-                                .is_err()
-                        {
-                            warn!("Dictation queue full (3); please speak more slowly");
-                            ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
+                        if learn_session.is_none() {
+                            let mode = sm.mode_summary();
+                            if mode == ModeSummary::Dictation {
+                                let eff_lang = if ModelsManifest::is_phowhisper(
+                                    &bundle.settings.dictation.whisper_model,
+                                ) {
+                                    LangChoice::Vi
+                                } else {
+                                    sm.dictation_lang()
+                                };
+                                if dict_tx
+                                    .try_send(DictMsg::Utterance {
+                                        pcm: utterance,
+                                        lang: eff_lang,
+                                        for_command_fallback: false,
+                                    })
+                                    .is_err()
+                                {
+                                    warn!("Dictation queue full (3); please speak more slowly");
+                                    ui.try_send(UiCmd::PlayBeep(BeepKind::Error));
+                                }
+                            } else if mode == ModeSummary::Command
+                                && bundle.settings.dictation.experimental_whisper_commands
+                            {
+                                last_cmd_utterance = Some(utterance);
+                            } else {
+                                last_cmd_utterance = None;
+                            }
                         }
                     }
                     AudioEvent::Fault(fault) => {
@@ -498,6 +528,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                     &current_mic_status,
                     &whisper_loaded,
                     &cmd_stt_tx,
+                    &dict_tx,
                     &exec_tx,
                     &sup_ctrl,
                     &ui,
@@ -598,6 +629,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                                     mean_conf,
                                     matched: (id, dangerous, action),
                                 } => {
+                                    last_cmd_utterance = None;
                                     info!(lang = lang.as_code(), id = %id, text = %text, mean_conf, latency_ms, "Command matched");
                                     ui.try_send(UiCmd::SetLastCommand(text));
                                     let effects = sm.on_command(&id, dangerous, action, now);
@@ -609,13 +641,31 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                                 ArbitrationDecision::BelowThreshold { lang, text, mean_conf } => {
                                     info!(lang = lang.as_code(), text = %text, mean_conf, "Command below threshold");
                                     ui.try_send(UiCmd::SetPartial(String::new()));
-                                    if mode != ModeSummary::Dictation {
+                                    if mode == ModeSummary::Command
+                                        && bundle.settings.dictation.experimental_whisper_commands
+                                        && let Some(pcm) = last_cmd_utterance.take()
+                                    {
+                                        let _ = dict_tx.try_send(DictMsg::Utterance {
+                                            pcm,
+                                            lang: LangChoice::Vi,
+                                            for_command_fallback: true,
+                                        });
+                                    } else if mode != ModeSummary::Dictation {
                                         ui.try_send(UiCmd::PlayBeep(BeepKind::Unknown));
                                     }
                                 }
                                 ArbitrationDecision::Unknown => {
                                     ui.try_send(UiCmd::SetPartial(String::new()));
-                                    if mode != ModeSummary::Dictation {
+                                    if mode == ModeSummary::Command
+                                        && bundle.settings.dictation.experimental_whisper_commands
+                                        && let Some(pcm) = last_cmd_utterance.take()
+                                    {
+                                        let _ = dict_tx.try_send(DictMsg::Utterance {
+                                            pcm,
+                                            lang: LangChoice::Vi,
+                                            for_command_fallback: true,
+                                        });
+                                    } else if mode != ModeSummary::Dictation {
                                         ui.try_send(UiCmd::PlayBeep(BeepKind::Unknown));
                                     }
                                 }
@@ -628,11 +678,52 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
             recv(dict_out_rx) -> msg => {
                 let Ok(out) = msg else { break };
                 match out {
-                    DictOut::Result { text } => {
+                    DictOut::Result {
+                        text,
+                        for_command_fallback: true,
+                    } => {
+                        let mode = sm.mode_summary();
+                        if mode != ModeSummary::Command {
+                            continue;
+                        }
+                        if let Some(m) = matcher.match_text(Lang::Vi, mode, &text)
+                            && let Ok(action) = Action::from_spec(&m.command.action, &m.slots)
+                        {
+                            info!(
+                                id = %m.command.id,
+                                text = %text,
+                                "Experimental Whisper/PhoWhisper fallback command matched"
+                            );
+                            ui.try_send(UiCmd::SetLastCommand(text));
+                            let effects = sm.on_command(
+                                &m.command.id,
+                                m.command.dangerous,
+                                action,
+                                Instant::now(),
+                            );
+                            apply_effects(
+                                effects, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
+                                &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                            );
+                        } else {
+                            ui.try_send(UiCmd::PlayBeep(BeepKind::Unknown));
+                        }
+                    }
+                    DictOut::Result {
+                        text,
+                        for_command_fallback: false,
+                    } => {
                         if sm.mode_summary() != ModeSummary::Dictation {
                             continue;
                         }
-                        match dictation_post.process(&text, sm.dictation_lang()) {
+                        let post_lang = if ModelsManifest::is_phowhisper(
+                            &bundle.settings.dictation.whisper_model,
+                        ) {
+                            LangChoice::Vi
+                        } else {
+                            sm.dictation_lang()
+                        };
+                        match dictation_post.process(&text, post_lang) {
                             DictationOutput::Text(clean) => {
                                 info!(text = %clean, "Dictation typing");
                                 ui.try_send(UiCmd::SetLastCommand(clean.clone()));
@@ -697,6 +788,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                     &mut matcher,
                     &mut sm,
                     &cmd_stt_tx,
+                    &dict_tx,
                     &exec_tx,
                     &sup_ctrl,
                     &ui,
@@ -759,6 +851,7 @@ fn apply_config_reload(
     matcher: &mut CommandMatcher,
     sm: &mut ModeStateMachine,
     cmd_stt_tx: &Sender<CmdSttMsg>,
+    dict_tx: &Sender<DictMsg>,
     exec_tx: &Sender<ExecMsg>,
     sup_ctrl: &Sender<SupervisorControl>,
     ui: &UiOverlayHandle,
@@ -825,6 +918,8 @@ fn apply_config_reload(
             let _ = exec_tx.send(ExecMsg::UpdateConfig(build_executor_config(
                 &new_bundle.settings,
             )));
+            let new_whisper_cfg = build_whisper_config(paths, &new_bundle);
+            let _ = dict_tx.try_send(DictMsg::UpdateConfig(new_whisper_cfg));
             *bundle = new_bundle;
             push_mode_grammars(bundle, sm.mode_summary(), cmd_stt_tx);
             ui.try_send(UiCmd::PlayBeep(BeepKind::Ok));
@@ -858,6 +953,7 @@ fn handle_ipc_request(
     mic_status: &MicStatus,
     whisper_loaded: &Arc<AtomicBool>,
     cmd_stt_tx: &Sender<CmdSttMsg>,
+    dict_tx: &Sender<DictMsg>,
     exec_tx: &Sender<ExecMsg>,
     sup_ctrl: &Sender<SupervisorControl>,
     ui: &UiOverlayHandle,
@@ -945,7 +1041,7 @@ fn handle_ipc_request(
             IpcResponse::ok_value(id, &dto)
         }
         IpcCommand::ReloadConfig => match apply_config_reload(
-            paths, bundle, matcher, sm, cmd_stt_tx, exec_tx, sup_ctrl, ui,
+            paths, bundle, matcher, sm, cmd_stt_tx, dict_tx, exec_tx, sup_ctrl, ui,
         ) {
             Ok(warnings) => IpcResponse::ok_value(id, &ReloadConfigDto { warnings }),
             Err(err) => IpcResponse::err(id, err),
@@ -1532,18 +1628,40 @@ fn run_dictation_loop(
     let mut engine = WhisperDictationEngine::new(cfg);
     while let Ok(msg) = rx.recv() {
         match msg {
-            DictMsg::Utterance { pcm, lang } => {
+            DictMsg::Utterance {
+                pcm,
+                lang,
+                for_command_fallback,
+            } => {
                 let res = engine.transcribe(&pcm, lang);
                 loaded_flag.store(engine.is_loaded(), Ordering::Release);
                 match res {
                     Ok(res) if !res.filtered_out && !res.text.is_empty() => {
-                        let _ = tx.send(DictOut::Result { text: res.text });
+                        let _ = tx.send(DictOut::Result {
+                            text: res.text,
+                            for_command_fallback,
+                        });
                     }
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if for_command_fallback {
+                            let _ = tx.send(DictOut::Result {
+                                text: String::new(),
+                                for_command_fallback: true,
+                            });
+                        }
+                    }
                     Err(err) => {
                         let _ = tx.send(DictOut::Error(err.to_string()));
                     }
                 }
+            }
+            DictMsg::UpdateConfig(new_cfg) => {
+                info!(
+                    model = %new_cfg.model_path.display(),
+                    "Updated Whisper/PhoWhisper runtime config"
+                );
+                engine.update_config(new_cfg);
+                loaded_flag.store(engine.is_loaded(), Ordering::Release);
             }
             DictMsg::CheckIdle => {
                 engine.maybe_unload_idle();

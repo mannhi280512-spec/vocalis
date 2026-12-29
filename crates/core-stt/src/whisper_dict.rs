@@ -12,6 +12,7 @@ use whisper_rs::{
 
 use crate::error::SttError;
 use crate::hallucination::{HallucinationConfig, HallucinationFilter};
+use crate::models::ModelsManifest;
 use crate::traits::{DictationEngine, DictationResult};
 
 static WHISPER_LOG_INIT: Once = Once::new();
@@ -61,6 +62,33 @@ impl WhisperDictationEngine {
         Ok(())
     }
 
+    /// Kiểm tra model hiện tại có phải VinAI PhoWhisper (chuyên tiếng Việt) hay không.
+    #[must_use]
+    pub fn is_phowhisper(&self) -> bool {
+        ModelsManifest::is_phowhisper(&self.cfg.model_path.to_string_lossy())
+    }
+
+    /// Ngôn ngữ hiệu lực cho giải mã: nếu dùng PhoWhisper luôn ép về tiếng Việt (`vi`)
+    /// vì PhoWhisper được fine-tune chuyên biệt cho tiếng Việt.
+    #[must_use]
+    pub fn effective_language(&self, requested: LangChoice) -> LangChoice {
+        if self.is_phowhisper() {
+            LangChoice::Vi
+        } else {
+            requested
+        }
+    }
+
+    /// Cập nhật cấu hình Whisper (hot-reload từ Settings). Nếu đổi file model sẽ tự unload model cũ.
+    pub fn update_config(&mut self, new_cfg: WhisperConfig) {
+        let model_changed = self.cfg.model_path != new_cfg.model_path;
+        self.filter = HallucinationFilter::new(new_cfg.hallucination.clone());
+        self.cfg = new_cfg;
+        if model_changed {
+            self.unload();
+        }
+    }
+
     /// Tự động giải phóng model khỏi RAM nếu quá `idle_unload_minutes`.
     pub fn maybe_unload_idle(&mut self) -> bool {
         if self.ctx.is_none() || self.cfg.idle_unload_minutes == 0 {
@@ -75,12 +103,27 @@ impl WhisperDictationEngine {
     }
 
     fn effective_threads(&self) -> i32 {
-        if self.cfg.threads > 0 {
-            return self.cfg.threads.min(16) as i32;
-        }
-        std::thread::available_parallelism()
-            .map(|n| n.get().min(4) as i32)
-            .unwrap_or(4)
+        let logical = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        compute_whisper_threads(self.cfg.threads, logical)
+    }
+}
+
+/// Tính số luồng CPU tối ưu cho Whisper/PhoWhisper để tránh chiếm 100% CPU (giữ dư cho WASAPI & UI):
+/// - Khi `configured == 0` (tự động): dùng một nửa số luồng logic, kẹp trong `[2, 4]` nếu máy >= 4 luồng
+///   (vd Intel i3-10105 4 lõi / 8 luồng -> 4 luồng = ~50% CPU).
+/// - Khi người dùng tự đặt > 0: giới hạn tối đa `max(1, logical - 1)` để không làm nghẽn luồng thu âm.
+#[must_use]
+pub fn compute_whisper_threads(configured: usize, logical_cpus: usize) -> i32 {
+    let safe_max = logical_cpus.saturating_sub(1).clamp(1, 16);
+    if configured > 0 {
+        return configured.min(safe_max) as i32;
+    }
+    if logical_cpus >= 4 {
+        (logical_cpus / 2).clamp(2, 4) as i32
+    } else {
+        safe_max as i32
     }
 }
 
@@ -110,6 +153,8 @@ impl DictationEngine for WhisperDictationEngine {
 
         info!(
             path = %self.cfg.model_path.display(),
+            is_phowhisper = self.is_phowhisper(),
+            threads = self.effective_threads(),
             elapsed_ms = t0.elapsed().as_millis(),
             "Loaded Whisper model"
         );
@@ -169,9 +214,10 @@ impl DictationEngine for WhisperDictationEngine {
             .create_state()
             .map_err(|e| SttError::Whisper(e.to_string()))?;
 
+        let eff_lang = self.effective_language(lang);
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_n_threads(self.effective_threads());
-        params.set_language(lang.whisper_code());
+        params.set_language(eff_lang.whisper_code());
         params.set_no_context(true);
         params.set_single_segment(audio_ms <= 15_000);
         params.set_temperature(0.0);
@@ -259,5 +305,37 @@ impl DictationEngine for WhisperDictationEngine {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_safe_cpu_threads_without_saturating_system() {
+        // Intel i3-10105 (4 cores / 8 logical threads) -> 4 threads (50% CPU)
+        assert_eq!(compute_whisper_threads(0, 8), 4);
+        // 4 logical threads -> 2 threads
+        assert_eq!(compute_whisper_threads(0, 4), 2);
+        // 16 logical threads -> capped at 4 auto
+        assert_eq!(compute_whisper_threads(0, 16), 4);
+        // Explicit user override capped to logical - 1 to protect audio thread
+        assert_eq!(compute_whisper_threads(8, 8), 7);
+        assert_eq!(compute_whisper_threads(3, 8), 3);
+    }
+
+    #[test]
+    fn phowhisper_forces_vietnamese_language() {
+        let engine = WhisperDictationEngine::new(WhisperConfig {
+            model_path: PathBuf::from("models/whisper/ggml-phowhisper-base-q5_1.bin"),
+            threads: 0,
+            initial_prompt: String::new(),
+            idle_unload_minutes: 10,
+            hallucination: HallucinationConfig::default(),
+        });
+        assert!(engine.is_phowhisper());
+        assert_eq!(engine.effective_language(LangChoice::Auto), LangChoice::Vi);
+        assert_eq!(engine.effective_language(LangChoice::En), LangChoice::Vi);
     }
 }

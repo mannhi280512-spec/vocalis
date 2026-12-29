@@ -73,28 +73,80 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
             });
     });
 
-    ui.horizontal(|ui| {
-        ui.label("Tier model Whisper:");
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Model Đọc chính tả (Whisper / PhoWhisper):");
+        let mut options: Vec<(String, String)> = Vec::new();
+        for item in &app.installed_whisper_models {
+            let label = if item.is_phowhisper {
+                format!(
+                    "{} (PhoWhisper — khuyên dùng cho tiếng Việt)",
+                    item.file_name
+                )
+            } else {
+                format!("{} (đã cài trên máy)", item.file_name)
+            };
+            options.push((item.file_name.clone(), label));
+        }
+        for (tier, desc) in [
+            (
+                "ggml-phowhisper-tiny-q5_1.bin",
+                "PhoWhisper Tiny q5_1 (khuyên dùng cho tiếng Việt, siêu nhẹ CPU)",
+            ),
+            (
+                "ggml-phowhisper-base-q5_1.bin",
+                "PhoWhisper Base q5_1 (khuyên dùng cho tiếng Việt, cân bằng)",
+            ),
+            (
+                "ggml-phowhisper-small-q5_1.bin",
+                "PhoWhisper Small q5_1 (khuyên dùng cho tiếng Việt, chính xác cao)",
+            ),
+            ("base-q5_1", "Whisper Base q5_1 (đa ngữ Việt + Anh)"),
+            ("small-q5_1", "Whisper Small q5_1 (đa ngữ Việt + Anh)"),
+        ] {
+            if !options.iter().any(|(v, _)| v.eq_ignore_ascii_case(tier)) {
+                options.push((tier.to_string(), desc.to_string()));
+            }
+        }
+
+        let mut picked_model: Option<String> = None;
         egui::ComboBox::from_id_salt("whisper_tier")
             .selected_text(&app.settings.dictation.whisper_model)
+            .width(380.0)
             .show_ui(ui, |ui| {
-                for tier in ["small-q5_1", "base-q5_1", "phowhisper-small", "custom"] {
+                for (val, label) in &options {
                     if ui
-                        .selectable_value(
-                            &mut app.settings.dictation.whisper_model,
-                            tier.to_string(),
-                            tier,
+                        .selectable_label(
+                            app.settings
+                                .dictation
+                                .whisper_model
+                                .eq_ignore_ascii_case(val),
+                            label,
                         )
-                        .changed()
+                        .clicked()
                     {
-                        app.dirty = true;
+                        picked_model = Some(val.clone());
                     }
                 }
             });
+        if let Some(m) = picked_model {
+            app.select_whisper_model(&m);
+        }
     });
 
+    if app
+        .settings
+        .dictation
+        .whisper_model
+        .to_ascii_lowercase()
+        .contains("phowhisper")
+    {
+        ui.label(
+            "★ Đang chọn PhoWhisper (khuyên dùng cho tiếng Việt): engine tự động ép ngôn ngữ giải mã sang Tiếng Việt (vi) và tối ưu số luồng CPU tránh chiếm 100% CPU.",
+        );
+    }
+
     ui.horizontal(|ui| {
-        ui.label("Số luồng CPU cho Whisper (0 = tự động, tối đa 4):");
+        ui.label("Số luồng CPU cho Whisper/PhoWhisper (0 = tự động tối ưu ~50% CPU, tối đa 4):");
         if ui
             .add(egui::Slider::new(
                 &mut app.settings.dictation.whisper_threads,
@@ -105,6 +157,16 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
             app.dirty = true;
         }
     });
+
+    if ui
+        .checkbox(
+            &mut app.settings.dictation.experimental_whisper_commands,
+            "Thử nghiệm: dùng PhoWhisper/Whisper dự phòng nhận diện lệnh khi Vosk không khớp (tăng nhẹ độ trễ)",
+        )
+        .changed()
+    {
+        app.dirty = true;
+    }
 
     ui.horizontal(|ui| {
         ui.label("Tự giải phóng RAM Whisper khi rảnh (phút):");

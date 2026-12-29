@@ -1,5 +1,6 @@
 # Danh sách model và runtime chính thức của Vocalis.
 # Downloader trong vocalis-settings.exe CHỈ chấp nhận các URL nằm trong file này.
+# Các model có `url = ""` (như PhoWhisper GGML từ VinAI) dùng chế độ nhập file `.bin` offline + kiểm tra SHA-256.
 
 schema_version = 1
 
@@ -19,6 +20,7 @@ url = "https://alphacephei.com/vosk/models/vosk-model-small-vn-0.4.zip"
 size_bytes = 33656337
 sha256 = "efe5c8494212110471a79befc48c79da679e5b1fc52a4ffb500222ff86d622e5"
 license = "Apache-2.0"
+description = "Vosk Small Tiếng Việt — nhận diện lệnh & wake word 100% offline, độ trễ < 20 ms."
 
 [[model]]
 name = "vosk-model-small-en-us-0.15"
@@ -28,6 +30,40 @@ url = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
 size_bytes = 41205931
 sha256 = "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498"
 license = "Apache-2.0"
+description = "Vosk Small English — nhận diện lệnh tiếng Anh 100% offline."
+
+[[model]]
+name = "ggml-phowhisper-tiny-q5_1"
+kind = "whisper"
+lang = "vi"
+url = ""
+size_bytes = 32000000
+sha256 = "TBD"
+license = "BSD-3-Clause"
+recommended = true
+description = "PhoWhisper Tiny q5_1 (khuyên dùng cho tiếng Việt — siêu nhẹ, chạy mượt trên CPU i3/i5 không GPU; nhập file .bin offline & kiểm tra SHA-256)."
+
+[[model]]
+name = "ggml-phowhisper-base-q5_1"
+kind = "whisper"
+lang = "vi"
+url = ""
+size_bytes = 60000000
+sha256 = "TBD"
+license = "BSD-3-Clause"
+recommended = true
+description = "PhoWhisper Base q5_1 (khuyên dùng cho tiếng Việt — cân bằng tối ưu tốc độ & độ chính xác dấu tiếng Việt trên CPU i3-10105 / i5; nhập file .bin offline & kiểm tra SHA-256)."
+
+[[model]]
+name = "ggml-phowhisper-small-q5_1"
+kind = "whisper"
+lang = "vi"
+url = ""
+size_bytes = 190000000
+sha256 = "TBD"
+license = "BSD-3-Clause"
+recommended = false
+description = "PhoWhisper Small q5_1 (khuyên dùng cho tiếng Việt — độ chính xác cao, yêu cầu CPU khỏe hơn; nhập file .bin offline & kiểm tra SHA-256)."
 
 [[model]]
 name = "ggml-base-q5_1"
@@ -37,6 +73,7 @@ url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.
 size_bytes = 59707625
 sha256 = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
 license = "MIT"
+description = "Whisper Base q5_1 đa ngữ (Việt + Anh) — tải trực tiếp từ Hugging Face chính thức."
 
 [[model]]
 name = "ggml-small-q5_1"
@@ -46,3 +83,4 @@ url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1
 size_bytes = 190085487
 sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
 license = "MIT"
+description = "Whisper Small q5_1 đa ngữ (Việt + Anh) — chất lượng tốt hơn Base, nặng CPU hơn."

@@ -47,15 +47,22 @@ pub fn benchmark_whisper(
     } else {
         0.0
     };
-    let recommended_tier = if rtf > SMALL_RTF_RECOMMEND_THRESHOLD {
-        "base-q5_1"
-    } else {
-        "small-q5_1"
-    };
     let model_name = model_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| model_path.display().to_string());
+    let is_pho = crate::models::ModelsManifest::is_phowhisper(&model_name);
+    let recommended_tier = if is_pho {
+        if rtf > SMALL_RTF_RECOMMEND_THRESHOLD {
+            "phowhisper-tiny-q5_1"
+        } else {
+            "phowhisper-base-q5_1"
+        }
+    } else if rtf > SMALL_RTF_RECOMMEND_THRESHOLD {
+        "base-q5_1"
+    } else {
+        "small-q5_1"
+    };
 
     Ok(BenchmarkReport {
         model_name,

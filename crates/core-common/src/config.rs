@@ -153,6 +153,8 @@ pub struct DictationSettings {
     pub clipboard_restore_delay_ms: u32,
     pub auto_capitalize: bool,
     pub initial_prompt: String,
+    /// Tùy chọn thử nghiệm: dùng Whisper/PhoWhisper làm fallback nhận diện lệnh khi Vosk không khớp.
+    pub experimental_whisper_commands: bool,
     pub per_app: BTreeMap<String, String>,
 }
 
@@ -169,6 +171,7 @@ impl Default for DictationSettings {
             clipboard_restore_delay_ms: 200,
             auto_capitalize: true,
             initial_prompt: String::new(),
+            experimental_whisper_commands: false,
             per_app,
         }
     }

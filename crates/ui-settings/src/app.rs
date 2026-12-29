@@ -7,13 +7,16 @@ use std::time::{Duration, Instant};
 
 use core_common::{
     ActionSpec, BenchmarkDto, CommandDef, CommandsFile, DeviceDto, EngineStatusDto, IntOrSlot,
-    IpcCommand, IpcEvent, IpcResponse, Lang, Phrases, ReloadConfigDto, Settings, SettingsNavAction,
-    TestCommandDto, VocalisPaths,
+    IpcCommand, IpcEvent, IpcResponse, Lang, LangChoice, Phrases, ReloadConfigDto, Settings,
+    SettingsNavAction, TestCommandDto, VocalisPaths,
 };
 use eframe::egui;
 use tracing::{info, warn};
 
-use crate::downloader::{ActiveDownload, DownloadEvent, ManifestModel, load_manifest};
+use crate::downloader::{
+    ActiveDownload, DownloadEvent, InstalledWhisperModel, ManifestModel, load_manifest,
+    scan_installed_whisper_models,
+};
 use crate::ipc_client::{IpcClient, IpcUiMsg, PendingRequests};
 use crate::pages::{self, SettingsPage};
 use crate::theme::{ThemeKind, apply_theme, install_vietnamese_fonts};
@@ -230,7 +233,10 @@ pub struct SettingsApp {
 
     // Trạng thái Model & Benchmark
     pub active_download: Option<ActiveDownload>,
+    pub installed_whisper_models: Vec<InstalledWhisperModel>,
     pub import_model_path: String,
+    pub import_model_sha256: String,
+    pub auto_select_imported: bool,
     pub benchmark_running: bool,
     pub last_benchmark: Option<BenchmarkDto>,
 
@@ -258,6 +264,7 @@ impl SettingsApp {
         let user_commands = load_user_commands_or_default(&paths);
         let merged_commands = CommandsFile::merge(&default_commands, &user_commands);
         let manifest = load_manifest();
+        let installed_whisper_models = scan_installed_whisper_models(&paths);
 
         let theme = if settings.overlay.high_contrast {
             ThemeKind::HighContrast
@@ -305,7 +312,10 @@ impl SettingsApp {
             learn_state: None,
             cmd_io_path: String::new(),
             active_download: None,
+            installed_whisper_models,
             import_model_path: String::new(),
+            import_model_sha256: String::new(),
+            auto_select_imported: true,
             benchmark_running: false,
             last_benchmark: None,
             toast: None,
@@ -315,6 +325,29 @@ impl SettingsApp {
 
     pub fn set_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(6)));
+    }
+
+    pub fn refresh_installed_whisper_models(&mut self) {
+        self.installed_whisper_models = scan_installed_whisper_models(&self.paths);
+    }
+
+    /// Chọn model chính cho chế độ Đọc chính tả; nếu là PhoWhisper tự ép ngôn ngữ về Tiếng Việt (`vi`).
+    pub fn select_whisper_model(&mut self, model_name_or_file: &str) {
+        self.settings.dictation.whisper_model = model_name_or_file.to_string();
+        if model_name_or_file
+            .to_ascii_lowercase()
+            .contains("phowhisper")
+        {
+            self.settings.dictation.language = LangChoice::Vi;
+            self.set_toast(format!(
+                "Đã chọn PhoWhisper ({model_name_or_file}) — tự cố định ngôn ngữ Tiếng Việt (vi). Bấm Lưu & Áp dụng để kích hoạt ngay."
+            ));
+        } else {
+            self.set_toast(format!(
+                "Đã chọn model {model_name_or_file}. Bấm Lưu & Áp dụng để kích hoạt ngay."
+            ));
+        }
+        self.dirty = true;
     }
 
     pub fn rebuild_merged_commands(&mut self) {
@@ -597,6 +630,7 @@ impl SettingsApp {
         }
         if finished_clear {
             self.active_download = None;
+            self.refresh_installed_whisper_models();
         }
         if let Some(msg) = toast_msg {
             self.set_toast(msg);
