@@ -21,7 +21,7 @@ use crate::ipc_client::{IpcClient, IpcUiMsg, PendingRequests};
 use crate::pages::{self, SettingsPage};
 use crate::theme::{
     ChipTone, M3Palette, ThemeKind, apply_theme, install_vietnamese_fonts, m3_chip, m3_nav_item,
-    m3_outlined_button, m3_primary_button,
+    m3_outlined_button, m3_primary_button, paint_ambient_backdrop, paint_glass_specular,
 };
 
 const DEFAULT_COMMANDS_TOML: &str = include_str!("../../../assets/commands.default.toml");
@@ -269,8 +269,8 @@ impl SettingsApp {
         let manifest = load_manifest();
         let installed_whisper_models = scan_installed_whisper_models(&paths);
 
-        // Mặc định Dark Expressive (Material 3 Expressive); giữ tùy chọn Light Expressive & High Contrast trong trang Trợ năng.
-        let theme = ThemeKind::DarkExpressive;
+        // Đọc theme đã lưu trong `settings.toml` (mặc định Liquid Glass Dark; giữ tùy chọn Light & High Contrast).
+        let theme = ThemeKind::from_slug(&settings.overlay.theme);
         let ui_scale = 1.1;
         apply_theme(&cc.egui_ctx, theme, ui_scale);
 
@@ -701,13 +701,35 @@ impl eframe::App for SettingsApp {
         self.update_mic_subscription_and_calibration();
 
         let p = self.palette();
+        // Vẽ nền dải màu mềm (ambient subtle gradient) cho Liquid Glass phía sau toàn cửa sổ.
+        paint_ambient_backdrop(&ctx, ui.max_rect(), p);
 
-        // Thanh trên cùng (Material 3 Top App Bar)
-        egui::Panel::top("vocalis_top_bar")
+        // Thanh trên cùng (Floating Glass Top Bar)
+        let top_outer = if p.is_glass {
+            egui::Margin {
+                left: 14,
+                right: 14,
+                top: 10,
+                bottom: 4,
+            }
+        } else {
+            egui::Margin::ZERO
+        };
+        let top_resp = egui::Panel::top("vocalis_top_bar")
             .frame(
                 egui::Frame::new()
                     .fill(p.rail_bg)
-                    .stroke(egui::Stroke::new(1.0, p.outline_subtle))
+                    .stroke(egui::Stroke::new(
+                        if p.is_high_contrast { 2.0 } else { 1.0 },
+                        p.outline_subtle,
+                    ))
+                    .corner_radius(if p.is_glass {
+                        egui::CornerRadius::same(20)
+                    } else {
+                        egui::CornerRadius::ZERO
+                    })
+                    .shadow(p.pill_shadow())
+                    .outer_margin(top_outer)
                     .inner_margin(egui::Margin::symmetric(20, 12)),
             )
             .show(ui, |ui| {
@@ -760,13 +782,45 @@ impl eframe::App for SettingsApp {
                     });
                 });
             });
+        if p.is_glass {
+            let r = top_resp.response.rect.shrink2(egui::vec2(14.0, 0.0));
+            paint_glass_specular(
+                ui.painter(),
+                egui::Rect::from_min_max(
+                    egui::pos2(r.left(), r.top() + 10.0),
+                    egui::pos2(r.right(), r.bottom() - 4.0),
+                ),
+                20.0,
+                p,
+            );
+        }
 
-        // Thanh thông báo trạng thái dưới cùng (Material 3 Expressive footer)
+        // Thanh thông báo trạng thái dưới cùng (Floating Glass Footer)
+        let bot_outer = if p.is_glass {
+            egui::Margin {
+                left: 14,
+                right: 14,
+                top: 4,
+                bottom: 10,
+            }
+        } else {
+            egui::Margin::ZERO
+        };
         egui::Panel::bottom("vocalis_bottom_bar")
             .frame(
                 egui::Frame::new()
                     .fill(p.rail_bg)
-                    .stroke(egui::Stroke::new(1.0, p.outline_subtle))
+                    .stroke(egui::Stroke::new(
+                        if p.is_high_contrast { 2.0 } else { 1.0 },
+                        p.outline_subtle,
+                    ))
+                    .corner_radius(if p.is_glass {
+                        egui::CornerRadius::same(18)
+                    } else {
+                        egui::CornerRadius::ZERO
+                    })
+                    .shadow(p.pill_shadow())
+                    .outer_margin(bot_outer)
                     .inner_margin(egui::Margin::symmetric(20, 10)),
             )
             .show(ui, |ui| {
@@ -784,14 +838,34 @@ impl eframe::App for SettingsApp {
                 );
             });
 
-        // Thanh điều hướng bên trái (Android 17 Navigation Rail / Sidebar dạng pill)
-        egui::Panel::left("vocalis_nav_panel")
-            .default_size(240.0)
+        // Thanh điều hướng bên trái (Floating Glass Sidebar / Navigation Rail dạng pill nổi)
+        let nav_outer = if p.is_glass {
+            egui::Margin {
+                left: 14,
+                right: 6,
+                top: 8,
+                bottom: 8,
+            }
+        } else {
+            egui::Margin::ZERO
+        };
+        let nav_resp = egui::Panel::left("vocalis_nav_panel")
+            .default_size(if p.is_glass { 258.0 } else { 240.0 })
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(p.rail_bg)
-                    .stroke(egui::Stroke::new(1.0, p.outline_subtle))
+                    .stroke(egui::Stroke::new(
+                        if p.is_high_contrast { 2.0 } else { 1.0 },
+                        p.outline_subtle,
+                    ))
+                    .corner_radius(if p.is_glass {
+                        egui::CornerRadius::same(22)
+                    } else {
+                        egui::CornerRadius::ZERO
+                    })
+                    .shadow(p.card_shadow())
+                    .outer_margin(nav_outer)
                     .inner_margin(egui::Margin::symmetric(12, 16)),
             )
             .show(ui, |ui| {
@@ -810,13 +884,29 @@ impl eframe::App for SettingsApp {
                     ui.add_space(4.0);
                 }
             });
+        if p.is_glass {
+            let nr = nav_resp.response.rect;
+            paint_glass_specular(
+                ui.painter(),
+                egui::Rect::from_min_max(
+                    egui::pos2(nr.left() + 14.0, nr.top() + 8.0),
+                    egui::pos2(nr.right() - 6.0, nr.bottom() - 8.0),
+                ),
+                22.0,
+                p,
+            );
+        }
 
-        // Nội dung trang trung tâm với lề thoáng
+        // Nội dung trang trung tâm (trong suốt khi Liquid Glass để lộ dải màu ambient phía sau Glass Cards)
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(p.canvas)
-                    .inner_margin(egui::Margin::symmetric(24, 18)),
+                    .fill(if p.is_glass {
+                        egui::Color32::TRANSPARENT
+                    } else {
+                        p.canvas
+                    })
+                    .inner_margin(egui::Margin::symmetric(20, 14)),
             )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| match self.page {

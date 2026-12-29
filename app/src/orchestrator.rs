@@ -31,8 +31,8 @@ use crossbeam_channel::{Receiver, Sender, bounded, select, tick};
 use tracing::{error, info, warn};
 use ui_overlay::grid::render::GridRenderData;
 use ui_overlay::{
-    GridMode, GridModel, MonitorInfo, OverlayPosition, StatusBarState, TrayAction, UiCmd, UiEvent,
-    UiOverlayHandle, UiRuntime, UiSpawnOptions, enum_monitors, monitor_for_cursor,
+    GridMode, GridModel, MonitorInfo, OverlayPosition, OverlayTheme, StatusBarState, TrayAction,
+    UiCmd, UiEvent, UiOverlayHandle, UiRuntime, UiSpawnOptions, enum_monitors, monitor_for_cursor,
 };
 
 use crate::autostart;
@@ -217,6 +217,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
         lang: bundle.settings.general.ui_language,
         position: OverlayPosition::from_str_lossy(&bundle.settings.overlay.position),
         scale: bundle.settings.overlay.scale,
+        theme: OverlayTheme::from_str_lossy(&bundle.settings.overlay.theme),
         high_contrast: bundle.settings.overlay.high_contrast,
         follow_system_hc: bundle.settings.overlay.follow_system_high_contrast,
         ..StatusBarState::default()
@@ -909,6 +910,7 @@ fn apply_config_reload(
             ui.try_send(UiCmd::UpdateOverlayStyle {
                 position: OverlayPosition::from_str_lossy(&new_bundle.settings.overlay.position),
                 scale: new_bundle.settings.overlay.scale,
+                theme: OverlayTheme::from_str_lossy(&new_bundle.settings.overlay.theme),
                 high_contrast: new_bundle.settings.overlay.high_contrast,
                 follow_system_hc: new_bundle.settings.overlay.follow_system_high_contrast,
             });

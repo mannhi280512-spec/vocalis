@@ -11,7 +11,7 @@ use crossbeam_channel::{Sender, bounded};
 
 use crate::error::UiError;
 use crate::grid::render::GridRenderData;
-use crate::status_bar::{OverlayPosition, StatusBarState};
+use crate::status_bar::{OverlayPosition, OverlayTheme, StatusBarState};
 use crate::tray::TrayAction;
 
 /// Tùy chọn khởi tạo UI thread.
@@ -58,6 +58,7 @@ pub enum UiCmd {
     UpdateOverlayStyle {
         position: OverlayPosition,
         scale: f32,
+        theme: OverlayTheme,
         high_contrast: bool,
         follow_system_hc: bool,
     },
@@ -231,8 +232,8 @@ mod win_ui {
         GetWindowLongPtrW, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostQuitMessage,
         RegisterClassExW, RegisterWindowMessageW, SetWindowLongPtrW, TranslateMessage,
         WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NCDESTROY,
-        WM_POWERBROADCAST, WM_RBUTTONUP, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-        WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+        WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_WTSSESSION_CHANGE,
+        WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
     };
     use windows::core::w;
 
@@ -464,6 +465,14 @@ mod win_ui {
                     }
                     LRESULT(0)
                 }
+                WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+                    if !state_ptr.is_null() {
+                        // SAFETY: Vẽ lại Status Bar ngay khi Windows bật/tắt High Contrast hệ thống.
+                        let st = unsafe { &mut *state_ptr };
+                        st.status_bar.refresh();
+                    }
+                    LRESULT(0)
+                }
                 WM_POWERBROADCAST => {
                     let ev = wparam.0 as u32;
                     if (ev == PBT_APMRESUMEAUTOMATIC || ev == PBT_APMRESUMESUSPEND)
@@ -598,6 +607,7 @@ mod win_ui {
                 UiCmd::UpdateOverlayStyle {
                     position,
                     scale,
+                    theme,
                     high_contrast,
                     follow_system_hc,
                 } => {
@@ -605,6 +615,7 @@ mod win_ui {
                         |s| {
                             s.position = position;
                             s.scale = scale;
+                            s.theme = theme;
                             s.high_contrast = high_contrast;
                             s.follow_system_hc = follow_system_hc;
                         },

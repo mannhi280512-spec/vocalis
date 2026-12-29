@@ -18,6 +18,6 @@ pub use error::UiError;
 pub use feedback::{Beeper, TtsEngine};
 pub use grid::{GridCell, GridMode, GridModel, RectPx};
 pub use monitors::{MonitorInfo, enum_monitors, monitor_for_cursor};
-pub use status_bar::{OverlayPosition, StatusBarState};
+pub use status_bar::{OverlayPosition, OverlayTheme, StatusBarState};
 pub use tray::TrayAction;
 pub use ui_thread::{SelfTestReport, UiCmd, UiEvent, UiOverlayHandle, UiRuntime, UiSpawnOptions};

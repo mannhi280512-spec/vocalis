@@ -1,6 +1,6 @@
-//! Trang Trợ năng & Lưới chuột (Material 3 Expressive):
-//! chọn bảng màu (Dark Expressive / Light Expressive / High Contrast), phóng đại 100–250%,
-//! phản hồi Beep & TTS, thanh trạng thái, Lưới chuột và ngưỡng confidence cho giọng yếu/ngọng.
+//! Trang Trợ năng & Lưới chuột (Liquid Glass / Material 3 / High Contrast):
+//! dropdown chọn chủ đề (Liquid Glass Dark / Liquid Glass Light / High Contrast), phóng đại 100–250%,
+//! phản hồi Beep & TTS, thanh trạng thái kính mờ, Lưới chuột và ngưỡng confidence cho giọng yếu/ngọng.
 
 use eframe::egui;
 
@@ -18,22 +18,50 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
         "Tùy chỉnh giao diện tương phản cao, cỡ chữ phóng đại 100–250%, phản hồi đa giác quan và Lưới chuột.",
     );
 
-    // Card 1: Chủ đề màu & Phóng đại cỡ chữ Settings
+    // Card 1: Chủ đề màu (Liquid Glass / High Contrast) & Phóng đại cỡ chữ Settings
     m3_card(
         ui,
         p,
-        "Giao diện cửa sổ Cài đặt (AccessKit / Narrator)",
-        Some("Chọn Dark Expressive, Light Expressive hoặc High Contrast dành cho thị lực kém."),
+        "Giao diện Liquid Glass & Trợ năng (AccessKit / Narrator)",
+        Some(
+            "Chọn Liquid Glass Dark, Liquid Glass Light hoặc High Contrast. Chủ đề được đồng bộ sang thanh Status Bar khi bấm Lưu.",
+        ),
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                for kind in ThemeKind::ALL {
-                    let clicked = if app.theme == *kind {
-                        m3_primary_button(ui, p, kind.label()).clicked()
+                ui.label("Chủ đề giao diện (Theme):");
+                let mut picked_theme = app.theme;
+                egui::ComboBox::from_id_salt("vocalis_theme_selector")
+                    .selected_text(app.theme.label())
+                    .width(340.0)
+                    .show_ui(ui, |ui| {
+                        for kind in ThemeKind::ALL {
+                            ui.selectable_value(&mut picked_theme, *kind, kind.label());
+                        }
+                    });
+                if picked_theme != app.theme {
+                    app.theme = picked_theme;
+                    app.settings.overlay.theme = picked_theme.slug().to_string();
+                    app.dirty = true;
+                }
+            });
+
+            ui.add_space(6.0);
+            // Nút chọn nhanh dạng Floating Pill cho 3 chế độ chính (thuận tiện dùng Mouse Grid)
+            ui.horizontal_wrapped(|ui| {
+                for (kind, short_label) in [
+                    (ThemeKind::LiquidGlassDark, "Liquid Glass Dark"),
+                    (ThemeKind::LiquidGlassLight, "Liquid Glass Light"),
+                    (ThemeKind::HighContrast, "High Contrast"),
+                ] {
+                    let clicked = if app.theme == kind {
+                        m3_primary_button(ui, p, short_label).clicked()
                     } else {
-                        m3_outlined_button(ui, p, kind.label()).clicked()
+                        m3_outlined_button(ui, p, short_label).clicked()
                     };
                     if clicked {
-                        app.theme = *kind;
+                        app.theme = kind;
+                        app.settings.overlay.theme = kind.slug().to_string();
+                        app.dirty = true;
                     }
                 }
             });
@@ -150,8 +178,8 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
                 ui,
                 p,
                 &mut app.settings.overlay.high_contrast,
-                "Bật độ tương phản cao cho thanh trạng thái",
-                None,
+                "Tăng độ đậm nền & tương phản cho thanh trạng thái kính mờ",
+                Some("Giữ hiệu ứng kính mờ nhưng tăng độ đục và tương phản chữ để dễ đọc hơn."),
             )
             .changed()
             {
@@ -161,8 +189,8 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
                 ui,
                 p,
                 &mut app.settings.overlay.follow_system_high_contrast,
-                "Tự động theo chế độ High Contrast của Windows",
-                None,
+                "Tự động về màu đặc tương phản cao khi Windows bật High Contrast",
+                Some("Tự tắt trong suốt và dùng bảng màu hệ thống khi Windows High Contrast hoạt động."),
             )
             .changed()
             {

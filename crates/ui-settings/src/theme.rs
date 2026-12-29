@@ -1,53 +1,89 @@
-//! Hệ thống thiết kế Android 17 / Material 3 Expressive cho `vocalis-settings.exe`:
-//! - Hỗ trợ 3 bảng màu: Dark Expressive (mặc định), Light Expressive, và High Contrast (trợ năng thị lực kém).
-//! - Nạp font `C:\Windows\Fonts\segoeui.ttf` hiển thị tiếng Việt đủ dấu ở mọi mức phóng đại 100–250%.
-//! - Bộ widget thuần `egui` (không thêm thư viện nặng): Grouped Card bo góc 18 px,
-//!   Material 3 Switch có đầu gạt lớn, Pill Button (`>= 44×44 px`), Navigation Rail pill, Chip badge.
+//! Hệ thống giao diện **Liquid Glass (macOS 27 / glassmorphism)** & **Material 3 Expressive**
+//! cho `vocalis-settings.exe`:
+//! - Hỗ trợ: Liquid Glass Dark (mặc định), Liquid Glass Light, High Contrast (trợ năng),
+//!   cùng Dark/Light Expressive.
+//! - Siêu nhẹ trên Intel UHD 630: nền dải màu mềm bằng `egui::Mesh` (không dùng blur shader nặng),
+//!   **Glass Card** bo góc `20 px`, màu nền alpha thấp (`rgba`), viền sáng **specular 1 px** cạnh trên/trái
+//!   và đổ bóng mềm tách lớp.
+//! - Sidebar, nút bấm và công tắc gạt dạng **Floating Pill** tối thiểu `44×44 px` cho Mouse Grid,
+//!   nạp `C:\Windows\Fonts\segoeui.ttf` hiển thị tiếng Việt đủ dấu.
 
+use std::f32::consts::TAU;
 use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
-    Margin, RichText, Role, Sense, Stroke, StrokeKind, Vec2, Visuals, WidgetInfo, pos2, vec2,
+    Margin, Mesh, Pos2, Rect, RichText, Role, Sense, Shadow, Shape, Stroke, StrokeKind, Vec2,
+    Visuals, WidgetInfo, pos2, vec2,
 };
 use tracing::{info, warn};
 
-/// Chủ đề giao diện của cửa sổ Settings.
+/// Chủ đề giao diện của cửa sổ Settings (đồng bộ với Status Bar trong `settings.toml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeKind {
+    LiquidGlassDark,
+    LiquidGlassLight,
+    HighContrast,
     DarkExpressive,
     LightExpressive,
-    HighContrast,
 }
 
 impl ThemeKind {
     pub const ALL: &'static [Self] = &[
+        Self::LiquidGlassDark,
+        Self::LiquidGlassLight,
+        Self::HighContrast,
         Self::DarkExpressive,
         Self::LightExpressive,
-        Self::HighContrast,
     ];
+
+    #[must_use]
+    pub fn from_slug(slug: &str) -> Self {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "liquid-glass-light" | "liquid_glass_light" | "light" => Self::LiquidGlassLight,
+            "high-contrast" | "high_contrast" | "hc" => Self::HighContrast,
+            "dark-expressive" | "dark_expressive" => Self::DarkExpressive,
+            "light-expressive" | "light_expressive" => Self::LightExpressive,
+            _ => Self::LiquidGlassDark,
+        }
+    }
+
+    #[must_use]
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::LiquidGlassDark => "liquid-glass-dark",
+            Self::LiquidGlassLight => "liquid-glass-light",
+            Self::HighContrast => "high-contrast",
+            Self::DarkExpressive => "dark-expressive",
+            Self::LightExpressive => "light-expressive",
+        }
+    }
 
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
-            Self::DarkExpressive => "Dark Expressive (Mặc định)",
-            Self::LightExpressive => "Light Expressive (Sáng hiện đại)",
+            Self::LiquidGlassDark => "Liquid Glass Dark (Kính mờ tối — Mặc định)",
+            Self::LiquidGlassLight => "Liquid Glass Light (Kính mờ sáng)",
             Self::HighContrast => "High Contrast (Tương phản cao trợ năng)",
+            Self::DarkExpressive => "Dark Expressive (Material 3 tối)",
+            Self::LightExpressive => "Light Expressive (Material 3 sáng)",
         }
     }
 
     #[must_use]
     pub fn palette(self) -> M3Palette {
         match self {
+            Self::LiquidGlassDark => M3Palette::liquid_glass_dark(),
+            Self::LiquidGlassLight => M3Palette::liquid_glass_light(),
+            Self::HighContrast => M3Palette::high_contrast(),
             Self::DarkExpressive => M3Palette::dark_expressive(),
             Self::LightExpressive => M3Palette::light_expressive(),
-            Self::HighContrast => M3Palette::high_contrast(),
         }
     }
 }
 
-/// Bảng màu token Material 3 Expressive.
+/// Bảng màu token hỗ trợ cả Liquid Glass (glassmorphism) và High Contrast / Expressive.
 #[derive(Debug, Clone, Copy)]
 pub struct M3Palette {
     pub canvas: Color32,
@@ -74,10 +110,142 @@ pub struct M3Palette {
 
     pub text_primary: Color32,
     pub text_secondary: Color32,
+
+    // Token riêng cho Liquid Glass (ambient gradient, viền specular, bóng mềm).
+    pub is_glass: bool,
+    pub is_light: bool,
     pub is_high_contrast: bool,
+    pub ambient_corners: [Color32; 4],
+    pub ambient_glows: [(Color32, [f32; 2], f32); 3],
+    pub specular_top: Color32,
+    pub specular_left: Color32,
+    pub shadow_color: Color32,
+    pub pill_shadow_color: Color32,
 }
 
 impl M3Palette {
+    #[must_use]
+    pub fn liquid_glass_dark() -> Self {
+        Self {
+            canvas: Color32::from_rgb(11, 15, 26),
+            rail_bg: Color32::from_rgba_unmultiplied(22, 29, 46, 178),
+            surface_card: Color32::from_rgba_unmultiplied(26, 34, 54, 166),
+            surface_subcard: Color32::from_rgba_unmultiplied(36, 46, 72, 156),
+            surface_hover: Color32::from_rgba_unmultiplied(88, 124, 194, 72),
+            outline: Color32::from_rgba_unmultiplied(178, 206, 255, 84),
+            outline_subtle: Color32::from_rgba_unmultiplied(186, 212, 255, 48),
+
+            primary: Color32::from_rgb(128, 192, 255),
+            on_primary: Color32::from_rgb(6, 24, 54),
+            primary_container: Color32::from_rgba_unmultiplied(74, 142, 248, 124),
+            on_primary_container: Color32::from_rgb(236, 246, 255),
+
+            secondary_container: Color32::from_rgba_unmultiplied(54, 68, 102, 164),
+            on_secondary_container: Color32::from_rgb(230, 238, 252),
+
+            tertiary_container: Color32::from_rgba_unmultiplied(30, 118, 96, 152),
+            on_tertiary_container: Color32::from_rgb(198, 250, 232),
+
+            error_container: Color32::from_rgba_unmultiplied(148, 42, 52, 172),
+            on_error_container: Color32::from_rgb(255, 224, 224),
+
+            text_primary: Color32::from_rgb(244, 247, 255),
+            text_secondary: Color32::from_rgb(186, 198, 222),
+
+            is_glass: true,
+            is_light: false,
+            is_high_contrast: false,
+            ambient_corners: [
+                Color32::from_rgb(10, 16, 32),
+                Color32::from_rgb(17, 22, 44),
+                Color32::from_rgb(12, 24, 38),
+                Color32::from_rgb(11, 14, 26),
+            ],
+            ambient_glows: [
+                (
+                    Color32::from_rgba_unmultiplied(64, 134, 255, 42),
+                    [0.16, 0.14],
+                    0.48,
+                ),
+                (
+                    Color32::from_rgba_unmultiplied(134, 92, 246, 34),
+                    [0.84, 0.24],
+                    0.46,
+                ),
+                (
+                    Color32::from_rgba_unmultiplied(36, 196, 210, 28),
+                    [0.34, 0.90],
+                    0.44,
+                ),
+            ],
+            specular_top: Color32::from_rgba_unmultiplied(255, 255, 255, 118),
+            specular_left: Color32::from_rgba_unmultiplied(226, 240, 255, 64),
+            shadow_color: Color32::from_rgba_unmultiplied(0, 4, 14, 110),
+            pill_shadow_color: Color32::from_rgba_unmultiplied(0, 6, 20, 88),
+        }
+    }
+
+    #[must_use]
+    pub fn liquid_glass_light() -> Self {
+        Self {
+            canvas: Color32::from_rgb(232, 240, 252),
+            rail_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 184),
+            surface_card: Color32::from_rgba_unmultiplied(255, 255, 255, 174),
+            surface_subcard: Color32::from_rgba_unmultiplied(244, 248, 255, 182),
+            surface_hover: Color32::from_rgba_unmultiplied(62, 124, 244, 38),
+            outline: Color32::from_rgba_unmultiplied(104, 134, 184, 118),
+            outline_subtle: Color32::from_rgba_unmultiplied(132, 158, 204, 88),
+
+            primary: Color32::from_rgb(18, 96, 228),
+            on_primary: Color32::from_rgb(255, 255, 255),
+            primary_container: Color32::from_rgba_unmultiplied(36, 116, 246, 56),
+            on_primary_container: Color32::from_rgb(10, 44, 116),
+
+            secondary_container: Color32::from_rgba_unmultiplied(224, 234, 252, 204),
+            on_secondary_container: Color32::from_rgb(22, 36, 64),
+
+            tertiary_container: Color32::from_rgba_unmultiplied(196, 244, 224, 214),
+            on_tertiary_container: Color32::from_rgb(8, 76, 52),
+
+            error_container: Color32::from_rgba_unmultiplied(255, 218, 216, 224),
+            on_error_container: Color32::from_rgb(128, 20, 26),
+
+            text_primary: Color32::from_rgb(16, 22, 36),
+            text_secondary: Color32::from_rgb(64, 76, 102),
+
+            is_glass: true,
+            is_light: true,
+            is_high_contrast: false,
+            ambient_corners: [
+                Color32::from_rgb(224, 236, 254),
+                Color32::from_rgb(238, 232, 254),
+                Color32::from_rgb(226, 244, 248),
+                Color32::from_rgb(236, 242, 252),
+            ],
+            ambient_glows: [
+                (
+                    Color32::from_rgba_unmultiplied(116, 174, 255, 64),
+                    [0.14, 0.16],
+                    0.50,
+                ),
+                (
+                    Color32::from_rgba_unmultiplied(196, 154, 255, 56),
+                    [0.86, 0.22],
+                    0.48,
+                ),
+                (
+                    Color32::from_rgba_unmultiplied(112, 228, 216, 52),
+                    [0.36, 0.88],
+                    0.46,
+                ),
+            ],
+            specular_top: Color32::from_rgba_unmultiplied(255, 255, 255, 240),
+            specular_left: Color32::from_rgba_unmultiplied(255, 255, 255, 175),
+            shadow_color: Color32::from_rgba_unmultiplied(26, 46, 86, 36),
+            pill_shadow_color: Color32::from_rgba_unmultiplied(24, 48, 92, 28),
+        }
+    }
+
     #[must_use]
     pub const fn dark_expressive() -> Self {
         Self {
@@ -105,7 +273,16 @@ impl M3Palette {
 
             text_primary: Color32::from_rgb(238, 241, 249),
             text_secondary: Color32::from_rgb(176, 185, 206),
+
+            is_glass: false,
+            is_light: false,
             is_high_contrast: false,
+            ambient_corners: [Color32::from_rgb(16, 18, 25); 4],
+            ambient_glows: [(Color32::TRANSPARENT, [0.5, 0.5], 0.0); 3],
+            specular_top: Color32::TRANSPARENT,
+            specular_left: Color32::TRANSPARENT,
+            shadow_color: Color32::TRANSPARENT,
+            pill_shadow_color: Color32::TRANSPARENT,
         }
     }
 
@@ -136,7 +313,16 @@ impl M3Palette {
 
             text_primary: Color32::from_rgb(20, 24, 36),
             text_secondary: Color32::from_rgb(76, 86, 110),
+
+            is_glass: false,
+            is_light: true,
             is_high_contrast: false,
+            ambient_corners: [Color32::from_rgb(242, 245, 252); 4],
+            ambient_glows: [(Color32::TRANSPARENT, [0.5, 0.5], 0.0); 3],
+            specular_top: Color32::TRANSPARENT,
+            specular_left: Color32::TRANSPARENT,
+            shadow_color: Color32::TRANSPARENT,
+            pill_shadow_color: Color32::TRANSPARENT,
         }
     }
 
@@ -167,7 +353,44 @@ impl M3Palette {
 
             text_primary: Color32::from_rgb(255, 255, 255),
             text_secondary: Color32::from_rgb(230, 230, 230),
+
+            is_glass: false,
+            is_light: false,
             is_high_contrast: true,
+            ambient_corners: [Color32::BLACK; 4],
+            ambient_glows: [(Color32::TRANSPARENT, [0.5, 0.5], 0.0); 3],
+            specular_top: Color32::TRANSPARENT,
+            specular_left: Color32::TRANSPARENT,
+            shadow_color: Color32::TRANSPARENT,
+            pill_shadow_color: Color32::TRANSPARENT,
+        }
+    }
+
+    #[must_use]
+    pub const fn card_shadow(self) -> Shadow {
+        if self.is_glass {
+            Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: self.shadow_color,
+            }
+        } else {
+            Shadow::NONE
+        }
+    }
+
+    #[must_use]
+    pub const fn pill_shadow(self) -> Shadow {
+        if self.is_glass {
+            Shadow {
+                offset: [0, 4],
+                blur: 14,
+                spread: 0,
+                color: self.pill_shadow_color,
+            }
+        } else {
+            Shadow::NONE
         }
     }
 }
@@ -219,13 +442,13 @@ pub fn install_vietnamese_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// Áp dụng bảng màu Material 3 Expressive, phóng đại 100–250% và vùng bấm tối thiểu 44×44 px.
+/// Áp dụng bảng màu Liquid Glass / Expressive / High Contrast, phóng đại 100–250% và vùng bấm `>= 44×44 px`.
 pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind, ui_scale: f32) {
     let scale = ui_scale.clamp(1.0, 2.5);
     ctx.set_zoom_factor(scale);
 
     let p = kind.palette();
-    let visuals = build_visuals(kind, p);
+    let visuals = build_visuals(p);
     ctx.set_visuals(visuals);
 
     ctx.all_styles_mut(|style| {
@@ -234,19 +457,24 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind, ui_scale: f32) {
         style.spacing.button_padding = Vec2::new(18.0, 11.0);
         style.spacing.item_spacing = Vec2::new(12.0, 12.0);
         style.spacing.slider_width = 240.0;
-        style.spacing.combo_width = 300.0;
+        style.spacing.combo_width = 320.0;
         style.spacing.window_margin = Margin::same(16);
     });
 }
 
-fn build_visuals(kind: ThemeKind, p: M3Palette) -> Visuals {
-    let mut v = match kind {
-        ThemeKind::LightExpressive => Visuals::light(),
-        ThemeKind::DarkExpressive | ThemeKind::HighContrast => Visuals::dark(),
+fn build_visuals(p: M3Palette) -> Visuals {
+    let mut v = if p.is_light {
+        Visuals::light()
+    } else {
+        Visuals::dark()
     };
     let border_w = if p.is_high_contrast { 2.0 } else { 1.0 };
 
-    v.panel_fill = p.canvas;
+    v.panel_fill = if p.is_glass {
+        Color32::TRANSPARENT
+    } else {
+        p.canvas
+    };
     v.window_fill = p.surface_card;
     v.faint_bg_color = p.surface_subcard;
     v.extreme_bg_color = p.surface_subcard;
@@ -254,24 +482,28 @@ fn build_visuals(kind: ThemeKind, p: M3Palette) -> Visuals {
     v.hyperlink_color = p.primary;
     v.warn_fg_color = if p.is_high_contrast {
         p.primary
+    } else if p.is_light {
+        Color32::from_rgb(176, 108, 0)
     } else {
-        Color32::from_rgb(245, 190, 70)
+        Color32::from_rgb(248, 196, 82)
     };
     v.error_fg_color = p.on_error_container;
 
-    v.window_corner_radius = CornerRadius::same(18);
+    v.window_corner_radius = CornerRadius::same(20);
     v.window_stroke = Stroke::new(border_w, p.outline);
+    v.window_shadow = p.card_shadow();
+    v.popup_shadow = p.pill_shadow();
     v.selection.bg_fill = p.primary_container;
-    v.selection.stroke = Stroke::new(2.0, p.primary);
+    v.selection.stroke = Stroke::new(1.5, p.primary);
 
     // Non-interactive
     v.widgets.noninteractive.bg_fill = p.surface_card;
     v.widgets.noninteractive.weak_bg_fill = p.surface_subcard;
     v.widgets.noninteractive.bg_stroke = Stroke::new(border_w, p.outline_subtle);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.5, p.text_primary);
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(14);
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(16);
 
-    // Inactive controls (pill-rounded inputs / dropdowns / buttons)
+    // Inactive controls (floating pill inputs / dropdowns / buttons)
     v.widgets.inactive.bg_fill = p.surface_subcard;
     v.widgets.inactive.weak_bg_fill = p.secondary_container;
     v.widgets.inactive.bg_stroke = Stroke::new(border_w, p.outline);
@@ -281,21 +513,21 @@ fn build_visuals(kind: ThemeKind, p: M3Palette) -> Visuals {
     // Hovered
     v.widgets.hovered.bg_fill = p.surface_hover;
     v.widgets.hovered.weak_bg_fill = p.surface_hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(2.0, p.primary);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.5, p.primary);
     v.widgets.hovered.fg_stroke = Stroke::new(1.8, p.text_primary);
     v.widgets.hovered.corner_radius = CornerRadius::same(22);
 
     // Active / Pressed
     v.widgets.active.bg_fill = p.primary;
     v.widgets.active.weak_bg_fill = p.primary_container;
-    v.widgets.active.bg_stroke = Stroke::new(2.0, p.primary);
+    v.widgets.active.bg_stroke = Stroke::new(1.8, p.primary);
     v.widgets.active.fg_stroke = Stroke::new(2.0, p.on_primary);
     v.widgets.active.corner_radius = CornerRadius::same(22);
 
     // Open combo
     v.widgets.open.bg_fill = p.primary_container;
     v.widgets.open.weak_bg_fill = p.primary_container;
-    v.widgets.open.bg_stroke = Stroke::new(2.0, p.primary);
+    v.widgets.open.bg_stroke = Stroke::new(1.5, p.primary);
     v.widgets.open.fg_stroke = Stroke::new(1.8, p.on_primary_container);
     v.widgets.open.corner_radius = CornerRadius::same(22);
 
@@ -303,10 +535,92 @@ fn build_visuals(kind: ThemeKind, p: M3Palette) -> Visuals {
 }
 
 // ============================================================================
-// Material 3 Expressive Reusable Components (Zero External Crates)
+// Liquid Glass Ambient Backdrop & Specular Highlight Helpers (UHD 630 Friendly)
 // ============================================================================
 
-/// Tiêu đề đầu trang phong cách Android 17 Settings (chữ lớn rõ + mô tả phụ mềm).
+/// Vẽ nền dải màu mềm (ambient subtle gradient) bằng mesh tam giác siêu nhẹ (~60 tam giác,
+/// không dùng shader mờ nặng) để các thẻ Glass Card phía trên tạo hiệu ứng kính mờ chân thực.
+pub fn paint_ambient_backdrop(ctx: &egui::Context, rect: Rect, p: M3Palette) {
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    if !p.is_glass {
+        painter.rect_filled(rect, CornerRadius::ZERO, p.canvas);
+        return;
+    }
+
+    // 1. Nền 4 góc gradient mềm (2 tam giác)
+    let mut base = Mesh::default();
+    base.colored_vertex(rect.left_top(), p.ambient_corners[0]);
+    base.colored_vertex(rect.right_top(), p.ambient_corners[1]);
+    base.colored_vertex(rect.right_bottom(), p.ambient_corners[2]);
+    base.colored_vertex(rect.left_bottom(), p.ambient_corners[3]);
+    base.add_triangle(0, 1, 2);
+    base.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(base));
+
+    // 2. Ba quầng sáng ambient mềm (radial triangle fan mờ dần ra trong suốt)
+    let max_dim = rect.width().max(rect.height()).max(1.0);
+    for (center_color, rel, radius_frac) in p.ambient_glows {
+        if center_color.a() == 0 || radius_frac <= 0.0 {
+            continue;
+        }
+        let center = pos2(
+            rect.left() + rect.width() * rel[0],
+            rect.top() + rect.height() * rel[1],
+        );
+        let radius = max_dim * radius_frac;
+        let segments: u32 = 20;
+        let mut fan = Mesh::default();
+        fan.colored_vertex(center, center_color);
+        for i in 0..segments {
+            let angle = (i as f32 / segments as f32) * TAU;
+            let pt = pos2(
+                center.x + angle.cos() * radius,
+                center.y + angle.sin() * radius,
+            );
+            fan.colored_vertex(pt, Color32::TRANSPARENT);
+        }
+        for i in 0..segments {
+            let next = if i + 1 == segments { 1 } else { i + 2 };
+            fan.add_triangle(0, i + 1, next);
+        }
+        painter.add(Shape::mesh(fan));
+    }
+}
+
+/// Vẽ viền sáng specular `1 px` cạnh trên và cạnh trái (đặc trưng Liquid Glass macOS 27).
+pub fn paint_glass_specular(painter: &egui::Painter, rect: Rect, radius: f32, p: M3Palette) {
+    if !p.is_glass {
+        return;
+    }
+    let inset_x = radius.min(rect.width() * 0.45);
+    let inset_y = radius.min(rect.height() * 0.45);
+    // Cạnh trên sáng rõ nhất (ánh sáng chiếu từ trên xuống)
+    if rect.width() > inset_x * 2.0 + 4.0 {
+        painter.line_segment(
+            [
+                pos2(rect.left() + inset_x, rect.top() + 0.75),
+                pos2(rect.right() - inset_x, rect.top() + 0.75),
+            ],
+            Stroke::new(1.0, p.specular_top),
+        );
+    }
+    // Cạnh trái sáng dịu tạo chiều sâu khối kính
+    if rect.height() > inset_y * 2.0 + 4.0 {
+        painter.line_segment(
+            [
+                pos2(rect.left() + 0.75, rect.top() + inset_y),
+                pos2(rect.left() + 0.75, rect.bottom() - inset_y),
+            ],
+            Stroke::new(1.0, p.specular_left),
+        );
+    }
+}
+
+// ============================================================================
+// Reusable Liquid Glass / Material 3 Components (Zero External Crates)
+// ============================================================================
+
+/// Tiêu đề đầu trang thoáng, rõ ràng (chữ lớn đậm + mô tả phụ dịu mắt).
 pub fn m3_page_header(ui: &mut egui::Ui, p: M3Palette, title: &str, subtitle: &str) {
     ui.add_space(4.0);
     ui.label(
@@ -319,10 +633,10 @@ pub fn m3_page_header(ui: &mut egui::Ui, p: M3Palette, title: &str, subtitle: &s
         ui.add_space(2.0);
         ui.label(RichText::new(subtitle).size(13.5).color(p.text_secondary));
     }
-    ui.add_space(12.0);
+    ui.add_space(14.0);
 }
 
-/// Thẻ nhóm tùy chọn (Grouped Card) bo góc lớn `18 px`, nền tách lớp rõ với canvas.
+/// Thẻ nhóm tùy chọn (**Glass Card** bo góc `20 px`, nền alpha thấp, bóng mềm & viền sáng specular `1 px`).
 pub fn m3_card(
     ui: &mut egui::Ui,
     p: M3Palette,
@@ -331,10 +645,12 @@ pub fn m3_card(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     let border_w = if p.is_high_contrast { 2.0 } else { 1.0 };
-    Frame::new()
+    let radius: u8 = if p.is_glass { 20 } else { 18 };
+    let inner = Frame::new()
         .fill(p.surface_card)
         .stroke(Stroke::new(border_w, p.outline_subtle))
-        .corner_radius(CornerRadius::same(18))
+        .corner_radius(CornerRadius::same(radius))
+        .shadow(p.card_shadow())
         .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -351,26 +667,29 @@ pub fn m3_card(
             }
             add_contents(ui);
         });
-    ui.add_space(12.0);
+    paint_glass_specular(ui.painter(), inner.response.rect, f32::from(radius), p);
+    ui.add_space(14.0);
 }
 
-/// Thẻ con (Subcard) nằm bên trong một Grouped Card (ví dụ từng mục lệnh hoặc model).
+/// Thẻ con (Glass Subcard) nằm bên trong một Glass Card (từng mục lệnh / model / quy tắc).
 pub fn m3_subcard(ui: &mut egui::Ui, p: M3Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
     let border_w = if p.is_high_contrast { 1.5 } else { 1.0 };
-    Frame::new()
+    let radius: u8 = if p.is_glass { 16 } else { 14 };
+    let inner = Frame::new()
         .fill(p.surface_subcard)
         .stroke(Stroke::new(border_w, p.outline_subtle))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(radius))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add_contents(ui);
         });
+    paint_glass_specular(ui.painter(), inner.response.rect, f32::from(radius), p);
     ui.add_space(8.0);
 }
 
-/// Công tắc gạt Material 3 Expressive (pill switch đầu gạt lớn, hàng bấm tối thiểu 48 px,
-/// hỗ trợ AccessKit / Narrator qua `WidgetInfo::selected(Role::CheckBox, ...)`).
+/// Công tắc gạt **Floating Pill Switch** (cao tối thiểu `48 px`, track kính mờ `58×34 px`,
+/// đầu gạt nổi có viền specular & dấu tích đa giác quan, gắn AccessKit `Role::CheckBox`).
 pub fn m3_switch(
     ui: &mut egui::Ui,
     p: M3Palette,
@@ -393,22 +712,24 @@ pub fn m3_switch(
         let how_on = ui.ctx().animate_bool_responsive(response.id, *value);
         let painter = ui.painter();
 
-        // Nền hover mềm cho toàn hàng để dễ nhìn khi di chuột / dùng Mouse Grid
+        // Nền hover mềm dạng pill cho toàn hàng để dễ chọn bằng chuột / Mouse Grid
         if response.hovered() || response.has_focus() {
-            painter.rect_filled(rect, CornerRadius::same(14), p.surface_hover);
+            painter.rect_filled(rect, CornerRadius::same(16), p.surface_hover);
             if p.is_high_contrast || response.has_focus() {
                 painter.rect_stroke(
                     rect,
-                    CornerRadius::same(14),
+                    CornerRadius::same(16),
                     Stroke::new(2.0, p.primary),
                     StrokeKind::Inside,
                 );
+            } else if p.is_glass {
+                paint_glass_specular(painter, rect, 16.0, p);
             }
         }
 
-        // Track switch Material 3 (58×34 px pill) đặt bên phải hàng
+        // Track Floating Pill (58×34 px) đặt bên phải hàng
         let track_size = vec2(58.0, 34.0);
-        let track_rect = egui::Rect::from_center_size(
+        let track_rect = Rect::from_center_size(
             pos2(rect.right() - 10.0 - track_size.x * 0.5, rect.center().y),
             track_size,
         );
@@ -416,9 +737,16 @@ pub fn m3_switch(
 
         let track_fill = if *value { p.primary } else { p.surface_subcard };
         let track_stroke = if *value {
-            Stroke::new(if p.is_high_contrast { 2.0 } else { 0.0 }, p.on_primary)
+            Stroke::new(
+                if p.is_high_contrast { 2.0 } else { 1.0 },
+                if p.is_glass {
+                    p.specular_top
+                } else {
+                    p.on_primary
+                },
+            )
         } else {
-            Stroke::new(2.0, p.outline)
+            Stroke::new(if p.is_high_contrast { 2.0 } else { 1.2 }, p.outline)
         };
         painter.rect(
             track_rect,
@@ -428,23 +756,29 @@ pub fn m3_switch(
             StrokeKind::Inside,
         );
 
-        // Đầu gạt tròn lớn (26 px khi bật, 20 px khi tắt)
+        // Đầu gạt tròn nổi (26 px khi bật, 20 px khi tắt) kèm bóng nhỏ trong Liquid Glass
         let thumb_r = egui::lerp(10.0..=13.0, how_on);
         let cx = egui::lerp(
             (track_rect.left() + 17.0)..=(track_rect.right() - 17.0),
             how_on,
         );
         let cy = track_rect.center().y;
+        if p.is_glass {
+            painter.circle_filled(pos2(cx, cy + 1.5), thumb_r, p.pill_shadow_color);
+        }
         let thumb_color = if *value {
             p.on_primary
-        } else if p.is_high_contrast {
+        } else if p.is_high_contrast || (p.is_glass && p.is_light) {
             Color32::WHITE
         } else {
             p.text_secondary
         };
         painter.circle_filled(pos2(cx, cy), thumb_r, thumb_color);
+        if p.is_glass {
+            painter.circle_stroke(pos2(cx, cy), thumb_r, Stroke::new(1.0, p.specular_top));
+        }
 
-        // Dấu chỉ thị đa giác quan (không chỉ dựa vào màu): vạch dọc nhỏ khi bật
+        // Dấu tích đa giác quan khi bật (không truyền đạt chỉ bằng màu)
         if *value {
             painter.line_segment(
                 [pos2(cx - 4.0, cy), pos2(cx - 1.0, cy + 3.5)],
@@ -457,7 +791,7 @@ pub fn m3_switch(
         }
 
         // Nhãn chữ bên trái (chừa vùng an toàn cho switch bên phải)
-        let text_left = rect.left() + 10.0;
+        let text_left = rect.left() + 12.0;
         let text_max_w = (track_rect.left() - text_left - 14.0).max(80.0);
         if let Some(sub) = subtitle {
             let title_galley = painter.layout(
@@ -491,46 +825,76 @@ pub fn m3_switch(
     response
 }
 
-/// Nút bấm chính dạng viên thuốc (Filled Pill Button, cao tối thiểu 44 px).
+/// Nút bấm chính **Floating Pill** (cao tối thiểu `44 px`, bo tròn hoàn toàn + viền specular kính).
 pub fn m3_primary_button(ui: &mut egui::Ui, p: M3Palette, text: &str) -> egui::Response {
     let btn = egui::Button::new(RichText::new(text).strong().color(p.on_primary))
         .fill(p.primary)
         .stroke(Stroke::new(
-            if p.is_high_contrast { 2.0 } else { 0.0 },
-            p.outline,
+            if p.is_high_contrast {
+                2.0
+            } else if p.is_glass {
+                1.0
+            } else {
+                0.0
+            },
+            if p.is_glass {
+                p.specular_top
+            } else {
+                p.outline
+            },
         ))
         .corner_radius(CornerRadius::same(24))
         .min_size(vec2(108.0, 44.0));
-    ui.add(btn)
+    let resp = ui.add(btn);
+    paint_glass_specular(ui.painter(), resp.rect, 22.0, p);
+    resp
 }
 
-/// Nút bấm phụ dạng viên thuốc (Tonal Pill Button, cao tối thiểu 44 px).
+/// Nút bấm phụ **Floating Pill** (Tonal Glass Pill Button, cao tối thiểu `44 px`).
 pub fn m3_tonal_button(ui: &mut egui::Ui, p: M3Palette, text: &str) -> egui::Response {
     let btn = egui::Button::new(RichText::new(text).strong().color(p.on_secondary_container))
         .fill(p.secondary_container)
         .stroke(Stroke::new(
             if p.is_high_contrast { 2.0 } else { 1.0 },
-            p.outline_subtle,
+            if p.is_glass {
+                p.outline
+            } else {
+                p.outline_subtle
+            },
         ))
         .corner_radius(CornerRadius::same(24))
         .min_size(vec2(88.0, 44.0));
-    ui.add(btn)
+    let resp = ui.add(btn);
+    paint_glass_specular(ui.painter(), resp.rect, 22.0, p);
+    resp
 }
 
-/// Nút bấm viền dạng viên thuốc (Outlined Pill Button, cao tối thiểu 44 px).
+/// Nút bấm viền **Floating Pill** (Outlined Glass Pill Button, cao tối thiểu `44 px`).
 pub fn m3_outlined_button(ui: &mut egui::Ui, p: M3Palette, text: &str) -> egui::Response {
+    let fill = if p.is_glass {
+        Color32::from_rgba_unmultiplied(
+            p.surface_subcard.r(),
+            p.surface_subcard.g(),
+            p.surface_subcard.b(),
+            92,
+        )
+    } else {
+        Color32::TRANSPARENT
+    };
     let btn = egui::Button::new(RichText::new(text).color(p.text_primary))
-        .fill(Color32::TRANSPARENT)
+        .fill(fill)
         .stroke(Stroke::new(
-            if p.is_high_contrast { 2.0 } else { 1.5 },
+            if p.is_high_contrast { 2.0 } else { 1.0 },
             p.outline,
         ))
         .corner_radius(CornerRadius::same(24))
         .min_size(vec2(88.0, 44.0));
-    ui.add(btn)
+    let resp = ui.add(btn);
+    paint_glass_specular(ui.painter(), resp.rect, 22.0, p);
+    resp
 }
 
-/// Nút bấm cảnh báo / xóa dạng viên thuốc (Error Tonal Pill Button, cao tối thiểu 44 px).
+/// Nút bấm cảnh báo / xóa **Floating Pill** (Error Tonal Pill Button, cao tối thiểu `44 px`).
 pub fn m3_danger_button(ui: &mut egui::Ui, p: M3Palette, text: &str) -> egui::Response {
     let btn = egui::Button::new(RichText::new(text).strong().color(p.on_error_container))
         .fill(p.error_container)
@@ -540,7 +904,9 @@ pub fn m3_danger_button(ui: &mut egui::Ui, p: M3Palette, text: &str) -> egui::Re
         ))
         .corner_radius(CornerRadius::same(24))
         .min_size(vec2(84.0, 44.0));
-    ui.add(btn)
+    let resp = ui.add(btn);
+    paint_glass_specular(ui.painter(), resp.rect, 22.0, p);
+    resp
 }
 
 /// Biểu tượng vector sắc nét cho Navigation Rail (không phụ thuộc glyph font hệ thống).
@@ -555,12 +921,11 @@ pub enum NavIcon {
     About,
 }
 
-fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, icon: NavIcon, color: Color32) {
+fn draw_nav_icon(painter: &egui::Painter, center: Pos2, icon: NavIcon, color: Color32) {
     let stroke = Stroke::new(1.8, color);
     let thin = Stroke::new(1.4, color);
     match icon {
         NavIcon::General => {
-            // Hai thanh trượt cài đặt kiểu Material 3
             painter.line_segment(
                 [
                     pos2(center.x - 7.5, center.y - 4.0),
@@ -579,9 +944,7 @@ fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, icon: NavIcon, col
             painter.circle_filled(pos2(center.x + 3.0, center.y + 4.0), 2.6, color);
         }
         NavIcon::Audio => {
-            // Micro tối giản (viên thuốc + đế)
-            let capsule =
-                egui::Rect::from_center_size(pos2(center.x, center.y - 2.5), vec2(6.5, 9.5));
+            let capsule = Rect::from_center_size(pos2(center.x, center.y - 2.5), vec2(6.5, 9.5));
             painter.rect_stroke(capsule, CornerRadius::same(4), stroke, StrokeKind::Middle);
             painter.line_segment(
                 [
@@ -606,7 +969,6 @@ fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, icon: NavIcon, col
             );
         }
         NavIcon::Language => {
-            // Quả địa cầu tối giản (ngôn ngữ song ngữ)
             painter.circle_stroke(center, 7.2, stroke);
             painter.line_segment(
                 [
@@ -624,8 +986,7 @@ fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, icon: NavIcon, col
             );
         }
         NavIcon::Commands => {
-            // Hộp lệnh (>_)
-            let box_rect = egui::Rect::from_center_size(center, vec2(15.0, 12.5));
+            let box_rect = Rect::from_center_size(center, vec2(15.0, 12.5));
             painter.rect_stroke(box_rect, CornerRadius::same(3), stroke, StrokeKind::Middle);
             painter.line_segment(
                 [
@@ -650,7 +1011,6 @@ fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, icon: NavIcon, col
             );
         }
         NavIcon::Models => {
-            // Khối mô hình AI (hình thoi + lớp nền)
             let pts = [
                 pos2(center.x, center.y - 6.5),
                 pos2(center.x + 7.0, center.y - 2.0),
@@ -677,12 +1037,10 @@ fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, icon: NavIcon, col
             );
         }
         NavIcon::Accessibility => {
-            // Vòng tròn tâm ngắm trợ năng / Mouse Grid
             painter.circle_stroke(center, 7.2, stroke);
             painter.circle_filled(center, 2.3, color);
         }
         NavIcon::About => {
-            // Vòng tròn thông tin (i)
             painter.circle_stroke(center, 7.2, stroke);
             painter.circle_filled(pos2(center.x, center.y - 3.2), 1.3, color);
             painter.line_segment(
@@ -696,7 +1054,7 @@ fn draw_nav_icon(painter: &egui::Painter, center: egui::Pos2, icon: NavIcon, col
     }
 }
 
-/// Mục điều hướng bên trái (Android Settings Navigation Rail item) với pill nền mềm khi đang chọn.
+/// Mục điều hướng bên trái dạng **Floating Pill** (`50 px` cao, viền sáng specular khi đang chọn).
 pub fn m3_nav_item(
     ui: &mut egui::Ui,
     p: M3Palette,
@@ -720,9 +1078,20 @@ pub fn m3_nav_item(
                     Stroke::new(2.0, Color32::WHITE),
                     StrokeKind::Inside,
                 );
+            } else if p.is_glass {
+                painter.rect_stroke(
+                    rect,
+                    pill_radius,
+                    Stroke::new(1.0, p.outline),
+                    StrokeKind::Inside,
+                );
+                paint_glass_specular(painter, rect, 24.0, p);
             }
         } else if response.hovered() {
             painter.rect_filled(rect, pill_radius, p.surface_hover);
+            if p.is_glass {
+                paint_glass_specular(painter, rect, 24.0, p);
+            }
         }
 
         let fg = if selected {
@@ -731,12 +1100,10 @@ pub fn m3_nav_item(
             p.text_primary
         };
 
-        // Vạch nhấn bên trái khi đang chọn (tăng độ nhận diện đa giác quan)
+        // Vạch nhấn bên trái khi đang chọn (tăng nhận diện đa giác quan)
         if selected {
-            let bar = egui::Rect::from_center_size(
-                pos2(rect.left() + 10.0, rect.center().y),
-                vec2(4.0, 20.0),
-            );
+            let bar =
+                Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(4.0, 20.0));
             painter.rect_filled(bar, CornerRadius::same(2), p.on_primary_container);
         }
 
@@ -762,7 +1129,7 @@ pub enum ChipTone {
     Danger,
 }
 
-/// Nhãn trạng thái dạng viên thuốc nhỏ (Material 3 Assist Chip).
+/// Nhãn trạng thái dạng **Floating Pill Chip** (viền specular 1 px trong chế độ Liquid Glass).
 pub fn m3_chip(ui: &mut egui::Ui, p: M3Palette, text: &str, tone: ChipTone) {
     let (bg, fg) = match tone {
         ChipTone::Primary => (p.primary_container, p.on_primary_container),
@@ -770,17 +1137,25 @@ pub fn m3_chip(ui: &mut egui::Ui, p: M3Palette, text: &str, tone: ChipTone) {
         ChipTone::Neutral => (p.secondary_container, p.on_secondary_container),
         ChipTone::Danger => (p.error_container, p.on_error_container),
     };
-    Frame::new()
+    let stroke = if p.is_high_contrast {
+        Stroke::new(1.5, fg)
+    } else if p.is_glass {
+        Stroke::new(1.0, p.outline_subtle)
+    } else {
+        Stroke::NONE
+    };
+    let inner = Frame::new()
         .fill(bg)
-        .stroke(Stroke::new(if p.is_high_contrast { 1.5 } else { 0.0 }, fg))
-        .corner_radius(CornerRadius::same(14))
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(15))
         .inner_margin(Margin::symmetric(12, 5))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(12.5).strong().color(fg));
         });
+    paint_glass_specular(ui.painter(), inner.response.rect, 15.0, p);
 }
 
-/// Thanh tiến trình dạng viên thuốc (Material 3 Expressive rounded progress bar).
+/// Thanh tiến trình dạng **Floating Pill** (bo tròn hoàn toàn, viền specular 1 px).
 pub fn m3_progress_bar(ui: &mut egui::Ui, p: M3Palette, fraction: f32, text: &str) {
     let frac = fraction.clamp(0.0, 1.0);
     let desired = vec2(ui.available_width().max(200.0), 36.0);
@@ -798,9 +1173,10 @@ pub fn m3_progress_bar(ui: &mut egui::Ui, p: M3Palette, fraction: f32, text: &st
         );
         if frac > 0.0 {
             let fill_w = (rect.width() * frac).max(16.0).min(rect.width());
-            let fill_rect = egui::Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
+            let fill_rect = Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
             painter.rect_filled(fill_rect, radius, p.primary_container);
         }
+        paint_glass_specular(painter, rect, 18.0, p);
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,

@@ -47,6 +47,7 @@ volume = 0.6
 [overlay]
 position = "top-right"
 scale = 1.25
+theme = "liquid-glass-dark"        # liquid-glass-dark | liquid-glass-light | high-contrast
 high_contrast = true
 follow_system_high_contrast = true
 

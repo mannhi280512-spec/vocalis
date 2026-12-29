@@ -202,6 +202,7 @@ impl Default for FeedbackSettings {
 pub struct OverlaySettings {
     pub position: String,
     pub scale: f32,
+    pub theme: String,
     pub high_contrast: bool,
     pub follow_system_high_contrast: bool,
 }
@@ -211,6 +212,7 @@ impl Default for OverlaySettings {
         Self {
             position: "top-right".to_string(),
             scale: 1.25,
+            theme: "liquid-glass-dark".to_string(),
             high_contrast: true,
             follow_system_high_contrast: true,
         }
