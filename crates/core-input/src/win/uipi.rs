@@ -4,7 +4,7 @@ use std::path::Path;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
-    TOKEN_QUERY, TokenIntegrityLevel,
+    TOKEN_QUERY, TokenIntegrityLevel, TokenUIAccess,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, GetUserObjectInformationW, HDESK, OpenInputDesktop,
@@ -29,10 +29,11 @@ impl Drop for DesktopGuard {
     }
 }
 
-/// Kiểm tra tiến trình Windows foreground: integrity level (UIPI), Secure Desktop và tên `.exe`.
+/// Kiểm tra tiến trình Windows foreground: integrity level (UIPI), `TokenUIAccess`, Secure Desktop và tên `.exe`.
 #[derive(Debug, Clone, Copy)]
 pub struct WinForegroundProbe {
     self_integrity: u32,
+    has_ui_access: bool,
 }
 
 impl Default for WinForegroundProbe {
@@ -47,7 +48,24 @@ impl WinForegroundProbe {
         // SAFETY: `GetCurrentProcess` trả pseudo-handle hợp lệ, không cần đóng.
         let self_integrity =
             unsafe { query_process_integrity(GetCurrentProcess()) }.unwrap_or(0x2000);
-        Self { self_integrity }
+        // SAFETY: Kiểm tra cờ `TokenUIAccess` của tiến trình hiện tại (manifest `uiAccess="true"`).
+        let has_ui_access = unsafe { query_process_ui_access(GetCurrentProcess()) };
+        Self {
+            self_integrity,
+            has_ui_access,
+        }
+    }
+
+    /// Trả về nhãn mô tả quyền thực thi hiện tại (`uiAccess`, `Administrator`, hoặc `Standard`).
+    #[must_use]
+    pub const fn privilege_label(&self) -> &'static str {
+        if self.has_ui_access {
+            "uiAccess"
+        } else if self.self_integrity >= 0x3000 {
+            "Administrator"
+        } else {
+            "Standard (asInvoker)"
+        }
     }
 }
 
@@ -89,7 +107,10 @@ impl ForegroundProbe for WinForegroundProbe {
                 && let Some(proc_handle) = OwnedHandle::new(raw_proc)
             {
                 exe_name = query_exe_basename(proc_handle.0);
-                if let Some(target_rid) = unsafe { query_process_integrity(proc_handle.0) } {
+                // Khi Vocalis có `uiAccess="true"`, Windows cho phép gửi input tới cửa sổ High integrity.
+                if !self.has_ui_access
+                    && let Some(target_rid) = unsafe { query_process_integrity(proc_handle.0) }
+                {
                     is_elevated_above_self = target_rid > self.self_integrity;
                 }
             }
@@ -203,4 +224,30 @@ unsafe fn query_process_integrity(process: HANDLE) -> Option<u32> {
         return None;
     }
     Some(unsafe { *rid_ptr })
+}
+
+/// # Safety
+/// `process` phải là HANDLE tiến trình hợp lệ có quyền truy vấn token.
+unsafe fn query_process_ui_access(process: HANDLE) -> bool {
+    let mut raw_token = HANDLE::default();
+    // SAFETY: Caller đảm bảo `process` hợp lệ; token mở ra được bọc `OwnedHandle`.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw_token) }.is_err() {
+        return false;
+    }
+    let Some(token) = OwnedHandle::new(raw_token) else {
+        return false;
+    };
+    let mut ui_access: u32 = 0;
+    let mut returned: u32 = 0;
+    // SAFETY: `TokenUIAccess` ghi giá trị `DWORD` (4 byte) vào `ui_access`.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUIAccess,
+            Some((&mut ui_access as *mut u32).cast::<c_void>()),
+            std::mem::size_of::<u32>() as u32,
+            &mut returned,
+        )
+    };
+    ok.is_ok() && ui_access != 0
 }

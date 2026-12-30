@@ -6,11 +6,16 @@ expression: report
 máy tính ơi
 [unk]
 
-=== Vi / Command (132 entries) ===
+=== Vi / Command (201 entries) ===
 bấm
+bật tiếng
+bắt đầu
 bắt đầu gõ
 chuyển cửa sổ
+chuyển ứng dụng
+chuột phải
 chọn tất cả
+cuối dòng
 cuộn lên
 cuộn lên ba
 cuộn lên bảy
@@ -23,7 +28,27 @@ cuộn lên năm
 cuộn lên sáu
 cuộn lên tám
 cuộn phải
+cuộn phải ba
+cuộn phải bảy
+cuộn phải bốn
+cuộn phải chín
+cuộn phải hai
+cuộn phải mười
+cuộn phải một
+cuộn phải năm
+cuộn phải sáu
+cuộn phải tám
 cuộn trái
+cuộn trái ba
+cuộn trái bảy
+cuộn trái bốn
+cuộn trái chín
+cuộn trái hai
+cuộn trái mười
+cuộn trái một
+cuộn trái năm
+cuộn trái sáu
+cuộn trái tám
 cuộn xuống
 cuộn xuống ba
 cuộn xuống bảy
@@ -36,16 +61,31 @@ cuộn xuống năm
 cuộn xuống sáu
 cuộn xuống tám
 cắt
+cửa sổ bên phải
+cửa sổ bên trái
 di chuyển thanh trạng thái lên trên phải
 di chuyển thanh trạng thái lên trên trái
 di chuyển thanh trạng thái xuống dưới phải
 di chuyển thanh trạng thái xuống dưới trái
 dán
+dấu cách
 dừng lại
 enter
+giảm âm lượng
+giảm âm lượng ba
+giảm âm lượng bảy
+giảm âm lượng bốn
+giảm âm lượng chín
+giảm âm lượng hai
+giảm âm lượng mười
+giảm âm lượng một
+giảm âm lượng năm
+giảm âm lượng sáu
+giảm âm lượng tám
 giữ chuột
 hoàn tác
 hủy
+khôi phục cửa sổ
 làm lại
 lên
 lên ba
@@ -74,14 +114,21 @@ lặp lại sáu lần
 lặp lại tám lần
 màn hình chính
 mở cài đặt
+mở cài đặt hệ thống
 mở notepad
+mở quản lý tác vụ
 mở start
+mở thư mục
 nhả phím
 nhấp
 nhấp chuột
+nhấp chuột phải
+nhấp chuột đúp
 nhấp phải
 nhấp đúp
+phát nhạc
 phóng to
+phóng to cửa sổ
 phải
 phải ba
 phải bảy
@@ -95,18 +142,23 @@ phải sáu
 phải tám
 sao chép
 tab
+tab ngược
 thoát
 thu nhỏ
+thu nhỏ cửa sổ
+thu nhỏ tất cả
 thả chuột
 tiếng anh
 tiếng việt
 trang chung
+trang lên
 trang lệnh
 trang mô hình
 trang ngôn ngữ
 trang tiếp
 trang trước
 trang trợ năng
+trang xuống
 trang âm thanh
 trái
 trái ba
@@ -119,6 +171,21 @@ trái một
 trái năm
 trái sáu
 trái tám
+tăng âm lượng
+tăng âm lượng ba
+tăng âm lượng bảy
+tăng âm lượng bốn
+tăng âm lượng chín
+tăng âm lượng hai
+tăng âm lượng mười
+tăng âm lượng một
+tăng âm lượng năm
+tăng âm lượng sáu
+tăng âm lượng tám
+tạm dừng nhạc
+tắt tiếng
+tắt âm lượng
+xem tất cả cửa sổ
 xuống
 xuống ba
 xuống bảy
@@ -133,10 +200,12 @@ xuống sáu
 xuống tám
 xóa
 xóa câu vừa rồi
+xóa phải
 xóa từ
 đi ngủ
 đóng cài đặt
 đóng cửa sổ
+đầu dòng
 đọc trạng thái
 [unk]
 
@@ -151,11 +220,12 @@ xóa câu vừa rồi
 đi ngủ
 [unk]
 
-=== Vi / Grid (32 entries) ===
+=== Vi / Grid (35 entries) ===
 ba
 bảy
 bấm
 bốn
+chuột phải
 chín
 dừng lại
 giữ chuột
@@ -174,6 +244,8 @@ nhích xuống
 nhả phím
 nhấp
 nhấp chuột
+nhấp chuột phải
+nhấp chuột đúp
 nhấp phải
 nhấp đúp
 năm
@@ -197,7 +269,7 @@ nhả phím
 hey computer
 [unk]
 
-=== En / Command (129 entries) ===
+=== En / Command (192 entries) ===
 accessibility page
 audio page
 cancel
@@ -221,11 +293,14 @@ down six
 down ten
 down three
 down two
+end
 english
 enter
 escape
+forward delete
 general page
 go to sleep
+home
 language page
 left
 left eight
@@ -239,7 +314,9 @@ left ten
 left three
 left two
 maximize
+maximize window
 minimize
+minimize window
 models page
 mouse down
 mouse grid
@@ -248,11 +325,19 @@ move status bar bottom left
 move status bar bottom right
 move status bar top left
 move status bar top right
+mute
+mute volume
 next page
+open file explorer
 open notepad
 open settings
 open start
+open task manager
+open windows settings
+page down
+page up
 paste
+play pause
 previous page
 read status
 redo
@@ -268,6 +353,7 @@ repeat six times
 repeat ten times
 repeat three times
 repeat two times
+restore window
 right
 right click
 right eight
@@ -295,7 +381,27 @@ scroll down ten
 scroll down three
 scroll down two
 scroll left
+scroll left eight
+scroll left five
+scroll left four
+scroll left nine
+scroll left one
+scroll left seven
+scroll left six
+scroll left ten
+scroll left three
+scroll left two
 scroll right
+scroll right eight
+scroll right five
+scroll right four
+scroll right nine
+scroll right one
+scroll right seven
+scroll right six
+scroll right ten
+scroll right three
+scroll right two
 scroll up
 scroll up eight
 scroll up five
@@ -308,12 +414,19 @@ scroll up ten
 scroll up three
 scroll up two
 select all
+shift tab
 show desktop
+snap left
+snap right
+space
 start dictation
+start menu
 stop
 switch window
 tab
+task view
 undo
+unmute
 up
 up eight
 up five
@@ -326,6 +439,28 @@ up ten
 up three
 up two
 vietnamese
+volume down
+volume down eight
+volume down five
+volume down four
+volume down nine
+volume down one
+volume down seven
+volume down six
+volume down ten
+volume down three
+volume down two
+volume up
+volume up eight
+volume up five
+volume up four
+volume up nine
+volume up one
+volume up seven
+volume up six
+volume up ten
+volume up three
+volume up two
 [unk]
 
 === En / Dictation (9 entries) ===

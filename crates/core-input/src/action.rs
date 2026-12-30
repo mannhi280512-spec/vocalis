@@ -125,6 +125,10 @@ impl KeyCode {
             "VOLUMEUP" => Ok(Self(0xAF)),
             "VOLUMEDOWN" => Ok(Self(0xAE)),
             "VOLUMEMUTE" => Ok(Self(0xAD)),
+            "MEDIANEXT" => Ok(Self(0xB0)),
+            "MEDIAPREV" => Ok(Self(0xB1)),
+            "MEDIASTOP" => Ok(Self(0xB2)),
+            "MEDIAPLAYPAUSE" => Ok(Self(0xB3)),
             _ => Err(InputError::InvalidKeyCombo(token.to_string())),
         }
     }
@@ -355,5 +359,42 @@ impl Action {
                 Self::Builtin { name: cmd }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_system_and_volume_key_combos() {
+        for combo in [
+            "Win",
+            "Win+D",
+            "Win+Up",
+            "Win+Down",
+            "Win+Left",
+            "Win+Right",
+            "Win+I",
+            "Win+E",
+            "Win+Tab",
+            "Alt+Tab",
+            "Alt+F4",
+            "Ctrl+Shift+Escape",
+            "Shift+Tab",
+            "Space",
+            "Delete",
+            "PageUp",
+            "PageDown",
+            "Home",
+            "End",
+            "VolumeUp",
+            "VolumeDown",
+            "VolumeMute",
+            "MediaPlayPause",
+        ] {
+            let parsed = KeyCombo::parse(combo).unwrap_or_else(|e| panic!("failed {combo}: {e}"));
+            assert!(parsed.key.0 != 0);
+        }
     }
 }

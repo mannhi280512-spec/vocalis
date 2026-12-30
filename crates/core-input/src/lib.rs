@@ -35,12 +35,17 @@ pub type WinExecutor = InputExecutor<
 #[cfg(windows)]
 #[must_use]
 pub fn create_windows_executor(cfg: ExecutorConfig) -> WinExecutor {
+    let probe = win::uipi::WinForegroundProbe::new();
+    tracing::info!(
+        privilege = probe.privilege_label(),
+        "Initialized Windows InputExecutor"
+    );
     InputExecutor::new(
         win::sendinput::WinMouseBackend,
         win::sendinput::WinKeyboardBackend,
         win::unicode_text::WinTextInjector,
         win::launch::WinAppLauncher,
-        win::uipi::WinForegroundProbe::new(),
+        probe,
         win::ime_detect::WinImeDetector,
         cfg,
     )

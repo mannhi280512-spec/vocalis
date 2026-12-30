@@ -91,14 +91,14 @@ action = { type = "click", button = "left", count = 1 }
 
 [[command]]
 id = "mouse.double_click"
-phrases.vi = ["nhấp đúp"]
+phrases.vi = ["nhấp đúp", "nhấp chuột đúp"]
 phrases.en = ["double click"]
 modes = ["command", "grid"]
 action = { type = "click", button = "left", count = 2 }
 
 [[command]]
 id = "mouse.right_click"
-phrases.vi = ["nhấp phải"]
+phrases.vi = ["nhấp phải", "chuột phải", "nhấp chuột phải"]
 phrases.en = ["right click"]
 modes = ["command", "grid"]
 action = { type = "click", button = "right", count = 1 }
@@ -135,17 +135,19 @@ action = { type = "scroll", direction = "down", amount = "{n}" }
 
 [[command]]
 id = "scroll.left"
-phrases.vi = ["cuộn trái"]
-phrases.en = ["scroll left"]
+phrases.vi = ["cuộn trái {n}", "cuộn trái"]
+phrases.en = ["scroll left {n}", "scroll left"]
 modes = ["command"]
-action = { type = "scroll", direction = "left", amount = 3 }
+slots.n = { kind = "number", min = 1, max = 10, default = 3 }
+action = { type = "scroll", direction = "left", amount = "{n}" }
 
 [[command]]
 id = "scroll.right"
-phrases.vi = ["cuộn phải"]
-phrases.en = ["scroll right"]
+phrases.vi = ["cuộn phải {n}", "cuộn phải"]
+phrases.en = ["scroll right {n}", "scroll right"]
 modes = ["command"]
-action = { type = "scroll", direction = "right", amount = 3 }
+slots.n = { kind = "number", min = 1, max = 10, default = 3 }
+action = { type = "scroll", direction = "right", amount = "{n}" }
 
 # === 5. LƯỚI CHUỘT & TINH CHỈNH NHANH (ADR-13) ===
 
@@ -252,6 +254,55 @@ modes = ["command"]
 action = { type = "key", combo = "Tab" }
 
 [[command]]
+id = "key.shift_tab"
+phrases.vi = ["tab ngược"]
+phrases.en = ["shift tab"]
+modes = ["command"]
+action = { type = "key", combo = "Shift+Tab" }
+
+[[command]]
+id = "key.space"
+phrases.vi = ["dấu cách"]
+phrases.en = ["space"]
+modes = ["command"]
+action = { type = "key", combo = "Space" }
+
+[[command]]
+id = "key.delete"
+phrases.vi = ["xóa phải"]
+phrases.en = ["forward delete"]
+modes = ["command"]
+action = { type = "key", combo = "Delete" }
+
+[[command]]
+id = "key.page_up"
+phrases.vi = ["trang lên"]
+phrases.en = ["page up"]
+modes = ["command"]
+action = { type = "key", combo = "PageUp" }
+
+[[command]]
+id = "key.page_down"
+phrases.vi = ["trang xuống"]
+phrases.en = ["page down"]
+modes = ["command"]
+action = { type = "key", combo = "PageDown" }
+
+[[command]]
+id = "key.home"
+phrases.vi = ["đầu dòng"]
+phrases.en = ["home"]
+modes = ["command"]
+action = { type = "key", combo = "Home" }
+
+[[command]]
+id = "key.end"
+phrases.vi = ["cuối dòng"]
+phrases.en = ["end"]
+modes = ["command"]
+action = { type = "key", combo = "End" }
+
+[[command]]
 id = "key.escape"
 phrases.vi = ["thoát"]
 phrases.en = ["escape"]
@@ -339,28 +390,56 @@ modes = ["command"]
 slots.n = { kind = "number", min = 1, max = 10, default = 1 }
 action = { type = "key", combo = "Right", repeat = "{n}" }
 
-# === 7. CỬA SỔ ===
+# === 7. CỬA SỔ & HỆ THỐNG ===
 
 [[command]]
 id = "window.switch"
-phrases.vi = ["chuyển cửa sổ"]
+phrases.vi = ["chuyển cửa sổ", "chuyển ứng dụng"]
 phrases.en = ["switch window"]
 modes = ["command"]
 action = { type = "key", combo = "Alt+Tab" }
 
 [[command]]
+id = "window.task_view"
+phrases.vi = ["xem tất cả cửa sổ"]
+phrases.en = ["task view"]
+modes = ["command"]
+action = { type = "key", combo = "Win+Tab" }
+
+[[command]]
 id = "window.minimize"
-phrases.vi = ["thu nhỏ"]
-phrases.en = ["minimize"]
+phrases.vi = ["thu nhỏ", "thu nhỏ cửa sổ"]
+phrases.en = ["minimize", "minimize window"]
 modes = ["command"]
 action = { type = "key", combo = "Win+Down" }
 
 [[command]]
 id = "window.maximize"
-phrases.vi = ["phóng to"]
-phrases.en = ["maximize"]
+phrases.vi = ["phóng to", "phóng to cửa sổ"]
+phrases.en = ["maximize", "maximize window"]
 modes = ["command"]
 action = { type = "key", combo = "Win+Up" }
+
+[[command]]
+id = "window.restore"
+phrases.vi = ["khôi phục cửa sổ"]
+phrases.en = ["restore window"]
+modes = ["command"]
+action = { type = "key", combo = "Win+Down" }
+
+[[command]]
+id = "window.snap_left"
+phrases.vi = ["cửa sổ bên trái"]
+phrases.en = ["snap left"]
+modes = ["command"]
+action = { type = "key", combo = "Win+Left" }
+
+[[command]]
+id = "window.snap_right"
+phrases.vi = ["cửa sổ bên phải"]
+phrases.en = ["snap right"]
+modes = ["command"]
+action = { type = "key", combo = "Win+Right" }
 
 [[command]]
 id = "window.close"
@@ -372,17 +451,70 @@ action = { type = "key", combo = "Alt+F4" }
 
 [[command]]
 id = "window.desktop"
-phrases.vi = ["màn hình chính"]
+phrases.vi = ["màn hình chính", "thu nhỏ tất cả"]
 phrases.en = ["show desktop"]
 modes = ["command"]
 action = { type = "key", combo = "Win+D" }
 
 [[command]]
 id = "window.start"
-phrases.vi = ["mở start"]
-phrases.en = ["open start"]
+phrases.vi = ["mở start", "bắt đầu"]
+phrases.en = ["open start", "start menu"]
 modes = ["command"]
 action = { type = "key", combo = "Win" }
+
+[[command]]
+id = "system.task_manager"
+phrases.vi = ["mở quản lý tác vụ"]
+phrases.en = ["open task manager"]
+modes = ["command"]
+action = { type = "key", combo = "Ctrl+Shift+Escape" }
+
+[[command]]
+id = "system.windows_settings"
+phrases.vi = ["mở cài đặt hệ thống"]
+phrases.en = ["open windows settings"]
+modes = ["command"]
+action = { type = "key", combo = "Win+I" }
+
+[[command]]
+id = "system.file_explorer"
+phrases.vi = ["mở thư mục"]
+phrases.en = ["open file explorer"]
+modes = ["command"]
+action = { type = "key", combo = "Win+E" }
+
+# === 7B. ÂM LƯỢNG & PHƯƠNG TIỆN ===
+
+[[command]]
+id = "volume.up"
+phrases.vi = ["tăng âm lượng {n}", "tăng âm lượng"]
+phrases.en = ["volume up {n}", "volume up"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 3 }
+action = { type = "key", combo = "VolumeUp", repeat = "{n}" }
+
+[[command]]
+id = "volume.down"
+phrases.vi = ["giảm âm lượng {n}", "giảm âm lượng"]
+phrases.en = ["volume down {n}", "volume down"]
+modes = ["command"]
+slots.n = { kind = "number", min = 1, max = 10, default = 3 }
+action = { type = "key", combo = "VolumeDown", repeat = "{n}" }
+
+[[command]]
+id = "volume.mute"
+phrases.vi = ["tắt âm lượng", "tắt tiếng", "bật tiếng"]
+phrases.en = ["mute volume", "mute", "unmute"]
+modes = ["command"]
+action = { type = "key", combo = "VolumeMute" }
+
+[[command]]
+id = "media.play_pause"
+phrases.vi = ["phát nhạc", "tạm dừng nhạc"]
+phrases.en = ["play pause"]
+modes = ["command"]
+action = { type = "key", combo = "MediaPlayPause" }
 
 # === 8. DICTATION UNDO & ỨNG DỤNG & KHÁC ===
 

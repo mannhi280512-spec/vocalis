@@ -319,5 +319,9 @@ pub fn is_valid_key_token(token: &str) -> bool {
             | "VOLUMEUP"
             | "VOLUMEDOWN"
             | "VOLUMEMUTE"
+            | "MEDIANEXT"
+            | "MEDIAPREV"
+            | "MEDIASTOP"
+            | "MEDIAPLAYPAUSE"
     )
 }

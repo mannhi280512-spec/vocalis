@@ -1,3 +1,6 @@
+use std::thread;
+use std::time::Duration;
+
 use crate::action::KeyCode;
 use crate::error::InputError;
 use crate::traits::KeyboardBackend;
@@ -42,17 +45,30 @@ impl<K: KeyboardBackend + ?Sized> Drop for ModifierGuard<'_, K> {
 }
 
 /// Nhấn tổ hợp phím an toàn qua `ModifierGuard`.
+/// Với tổ hợp điều khiển hệ thống (`Win+*`, `Alt+*`, `Ctrl+Shift+*`), chèn nhịp nghỉ nhỏ (12 ms)
+/// để Windows Shell / Start Menu / Windows Settings nhận ổn định 100% mà không làm kẹt phím.
 pub fn send_combo_safely<K: KeyboardBackend + ?Sized>(
     kb: &mut K,
     modifiers: &[KeyCode],
     key: KeyCode,
     use_scancode: bool,
 ) -> Result<(), InputError> {
+    let needs_shell_settle = modifiers
+        .iter()
+        .any(|m| matches!(*m, KeyCode::LWIN | KeyCode::RWIN | KeyCode::ALT))
+        || modifiers.len() >= 2;
+
     let mut guard = ModifierGuard::new(kb, use_scancode);
     for &m in modifiers {
         guard.press_modifier(m)?;
     }
+    if needs_shell_settle {
+        thread::sleep(Duration::from_millis(12));
+    }
     guard.tap_key(key)?;
+    if needs_shell_settle {
+        thread::sleep(Duration::from_millis(12));
+    }
     Ok(())
 }
 

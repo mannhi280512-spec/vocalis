@@ -5,6 +5,8 @@
     Đóng gói thêm model Whisper `ggml-small-q5_1.bin` để tạo `VocalisSetup-FullOffline.exe`.
 .PARAMETER UiAccess
     Build biến thể manifest `uiAccess="true"` (cần ký số bằng signtool.exe trước khi phân phối — xem docs/UIACCESS.md).
+.PARAMETER Admin
+    Build biến thể manifest `requireAdministrator` (Run as Administrator — điều khiển cửa sổ Admin không cần chứng chỉ ký số).
 .PARAMETER SkipBuild
     Bỏ qua `cargo build --release` nếu đã build sẵn binary trong `target\release`.
 .PARAMETER IsccPath
@@ -14,6 +16,7 @@
 param(
     [switch]$FullOffline,
     [switch]$UiAccess,
+    [switch]$Admin,
     [switch]$SkipBuild,
     [string]$IsccPath = "C:\Users\LONG\AppData\Local\Programs\Inno Setup 6\ISCC.exe"
 )
@@ -43,11 +46,15 @@ Write-Host "Using Inno Setup Compiler: $IsccPath"
 
 # 2. Build release tối ưu
 if (-not $SkipBuild) {
+    Remove-Item Env:VOCALIS_UIACCESS -ErrorAction SilentlyContinue
+    Remove-Item Env:VOCALIS_ADMIN -ErrorAction SilentlyContinue
     if ($UiAccess) {
         Write-Host "Building release with VOCALIS_UIACCESS=1 (uiAccess=true manifest)..."
         $env:VOCALIS_UIACCESS = "1"
+    } elseif ($Admin) {
+        Write-Host "Building release with VOCALIS_ADMIN=1 (requireAdministrator manifest)..."
+        $env:VOCALIS_ADMIN = "1"
     } else {
-        Remove-Item Env:VOCALIS_UIACCESS -ErrorAction SilentlyContinue
         Write-Host "Building release (opt-level = 3, lto = fat, codegen-units = 1)..."
     }
     # Khắc phục bug cmake-rs 0.1.58 trên Visual Studio generator lọc bỏ /O2 khỏi CMAKE_*_FLAGS_RELEASE.
@@ -57,6 +64,7 @@ if (-not $SkipBuild) {
     $rc = $LASTEXITCODE
     if ($null -eq $prevToolchain) { Remove-Item Env:CMAKE_TOOLCHAIN_FILE -ErrorAction SilentlyContinue } else { $env:CMAKE_TOOLCHAIN_FILE = $prevToolchain }
     Remove-Item Env:VOCALIS_UIACCESS -ErrorAction SilentlyContinue
+    Remove-Item Env:VOCALIS_ADMIN -ErrorAction SilentlyContinue
     if ($rc -ne 0) {
         throw "cargo build --release thất bại (exit code $rc)"
     }

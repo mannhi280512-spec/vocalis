@@ -19,11 +19,18 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", vosk_dir.display());
     println!("cargo:rerun-if-env-changed=VOCALIS_UIACCESS");
+    println!("cargo:rerun-if-env-changed=VOCALIS_ADMIN");
 
-    // Nhúng Windows manifest (PerMonitorV2 + asInvoker hoặc uiAccess="true" khi VOCALIS_UIACCESS=1).
+    // Nhúng Windows manifest (PerMonitorV2):
+    // - VOCALIS_UIACCESS=1 -> app.uiaccess.manifest (asInvoker + uiAccess="true", cần ký số & cài trong %ProgramFiles%)
+    // - VOCALIS_ADMIN=1    -> app.admin.manifest (requireAdministrator, điều khiển cửa sổ Admin không cần chứng chỉ ký số)
+    // - Mặc định           -> app.manifest (asInvoker, quyền người dùng thường)
     let use_uiaccess = env::var("VOCALIS_UIACCESS").as_deref() == Ok("1");
+    let use_admin = env::var("VOCALIS_ADMIN").as_deref() == Ok("1");
     let manifest_name = if use_uiaccess {
         "app.uiaccess.manifest"
+    } else if use_admin {
+        "app.admin.manifest"
     } else {
         "app.manifest"
     };
