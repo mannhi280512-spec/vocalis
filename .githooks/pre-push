@@ -5,7 +5,8 @@ if [ "$branch" = "main" ] && [ "$VOCALIS_ALLOW_MAIN_PUSH" != "1" ]; then
   echo "[Vocalis] CHAN: Khong duoc push truc tiep len nhanh 'main'. Hay dung nhanh ca nhan dev/<github-username> va tao Pull Request."
   exit 1
 fi
-pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 -Mode pre-push
-if [ $? -ne 0 ]; then
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 -Mode pre-push
+else
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 -Mode pre-push
 fi

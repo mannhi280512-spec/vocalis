@@ -90,6 +90,7 @@ jobs:
       - name: Cài đặt Rust toolchain theo rust-toolchain.toml
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.101.0"
           components: rustfmt, clippy
 
       - name: Cache Cargo
