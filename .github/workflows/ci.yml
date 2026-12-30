@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "dev/**"
+      - "main"
+  pull_request:
+    branches:
+      - "main"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-and-changes:
+    name: Kiểm tra bảo mật & ghi chú cập nhật
+    runs-on: windows-latest
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Quét secret cơ bản
+        shell: pwsh
+        run: |
+          $patterns = '(?i)(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|AIza[0-9A-Za-z\-_]{35}|xox[baprs]-[0-9A-Za-z\-]{10,})'
+          $tracked = git ls-files
+          $found = @()
+          foreach ($f in $tracked) {
+            if (Test-Path $f -PathType Leaf) {
+              $m = Select-String -Path $f -Pattern $patterns -ErrorAction SilentlyContinue
+              if ($m) {
+                $lines = ($m | ForEach-Object { $_.LineNumber }) -join ','
+                $found += "${f}: lines $lines"
+              }
+            }
+          }
+          if ($found.Count -gt 0) {
+            Write-Error "Phát hiện mẫu secret trong repository:`n$($found -join "`n")"
+            exit 1
+          }
+          Write-Host "OK: Không phát hiện secret trong các file đang theo dõi."
+
+      - name: Kiểm tra file lớn (> 5 MB)
+        shell: pwsh
+        run: |
+          $large = @()
+          foreach ($f in (git ls-files)) {
+            if (Test-Path $f -PathType Leaf) {
+              $sz = (Get-Item $f).Length
+              if ($sz -gt 5242880) {
+                $large += "$f ($([math]::Round($sz/1MB,2)) MB)"
+              }
+            }
+          }
+          if ($large.Count -gt 0) {
+            Write-Error "Phát hiện file lớn không nên commit:`n$($large -join "`n")"
+            exit 1
+          }
+          Write-Host "OK: Không có file vượt quá 5 MB."
+
+      - name: Kiểm tra định dạng file .changes/*.md
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path ".changes" -Filter "*.md" -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "README.md" }
+          foreach ($f in $files) {
+            $txt = Get-Content $f.FullName -Raw
+            foreach ($req in @("type:", "bump:", "title:")) {
+              if ($txt -notmatch [regex]::Escape($req)) {
+                Write-Error "File $($f.Name) thiếu trường bắt buộc '$req'"
+                exit 1
+              }
+            }
+          }
+          Write-Host "OK: Đã kiểm tra $($files.Count) file ghi chú trong .changes/."
+
+  rust-check:
+    name: Rust Lint, Test & Build (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Rust toolchain theo rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Kiểm tra định dạng (cargo fmt)
+        run: cargo fmt --all -- --check
+
+      - name: Kiểm tra kiểu & crate thuần Rust (core-common, core-nlu, ui-settings)
+        run: cargo check -p core-common -p core-nlu -p ui-settings --all-targets
+
+      - name: Chạy unit test (core-common, core-nlu, ui-settings)
+        run: |
+          cargo test -p core-common -p core-nlu --lib
+          cargo test -p ui-settings --bin vocalis-settings
+
+      - name: Kiểm tra clippy (core-common, core-nlu, ui-settings)
+        run: cargo clippy -p core-common -p core-nlu -p ui-settings --all-targets -- -D warnings
+
+      - name: Kiểm tra script tự động hóa (dry-run)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/version-preview.ps1
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/release-verify.ps1

@@ -7,8 +7,35 @@
 
 # Config backups generated on corruption
 *.broken-*.toml
+/backups/
+*.bak
 
 # Locally recorded audio fixtures (may contain user voice)
 /tests/fixtures/*.local.wav
 *.bin
 *.exe
+
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*secret*
+*credentials*.json
+token*.txt
+
+# Logs & temporary files
+*.log
+/logs/
+*.tmp
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# OS & IDE local state
+.vscode/settings.json
+.idea/

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Vocalis pre-commit hook: chặn secret, file lớn và kiểm tra nhanh trước khi commit.
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 -Mode pre-commit
+if [ $? -ne 0 ]; then
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 -Mode pre-commit
+fi
