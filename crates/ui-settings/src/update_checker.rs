@@ -173,13 +173,12 @@ impl UpdateChecker {
             return;
         };
         if let Some(prev_str) = &self.state.last_seen_version {
-            if let Some(prev) = SemVer::parse(prev_str) {
-                if cur > prev {
-                    self.pending_popup =
-                        Some((UpdatePopupKind::JustUpgraded, self.current_manifest.clone()));
-                    self.last_status =
-                        format!("Đã nâng cấp từ v{prev_str} lên v{CURRENT_VERSION}.");
-                }
+            if let Some(prev) = SemVer::parse(prev_str)
+                && cur > prev
+            {
+                self.pending_popup =
+                    Some((UpdatePopupKind::JustUpgraded, self.current_manifest.clone()));
+                self.last_status = format!("Đã nâng cấp từ v{prev_str} lên v{CURRENT_VERSION}.");
             }
         } else {
             self.state.last_seen_version = Some(CURRENT_VERSION.to_string());
