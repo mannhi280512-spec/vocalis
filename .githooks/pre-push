@@ -1,0 +1,12 @@
+#!/bin/sh
+# Vocalis pre-push hook: chặn push trực tiếp lên main và kiểm tra an toàn trước khi push.
+branch=$(git rev-parse --abbrev-ref HEAD)
+if [ "$branch" = "main" ] && [ "$VOCALIS_ALLOW_MAIN_PUSH" != "1" ]; then
+  echo "[Vocalis] CHAN: Khong duoc push truc tiep len nhanh 'main'. Hay dung nhanh ca nhan dev/<github-username> va tao Pull Request."
+  exit 1
+fi
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 -Mode pre-push
+else
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1 -Mode pre-push
+fi

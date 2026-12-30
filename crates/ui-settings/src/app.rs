@@ -23,6 +23,7 @@ use crate::theme::{
     ChipTone, M3Palette, ThemeKind, apply_theme, install_vietnamese_fonts, m3_chip, m3_nav_item,
     m3_outlined_button, m3_primary_button, paint_ambient_backdrop, paint_glass_specular,
 };
+use crate::update_checker::UpdateChecker;
 
 const DEFAULT_COMMANDS_TOML: &str = include_str!("../../../assets/commands.default.toml");
 
@@ -243,6 +244,9 @@ pub struct SettingsApp {
     pub benchmark_running: bool,
     pub last_benchmark: Option<BenchmarkDto>,
 
+    // Kiểm tra & thông báo cập nhật phiên bản (chỉ trong Settings, không ảnh hưởng vocalis.exe)
+    pub update_checker: UpdateChecker,
+
     // Thông báo ngắn cuối màn hình
     toast: Option<(String, Instant)>,
     exit_deadline: Option<Instant>,
@@ -278,6 +282,8 @@ impl SettingsApp {
         let sleep_words_buf = settings.general.sleep_words.join(", ");
 
         let ipc = IpcClient::spawn(cc.egui_ctx.clone());
+        let mut update_checker = UpdateChecker::new(&paths.config_dir);
+        update_checker.maybe_auto_check(&cc.egui_ctx);
 
         Self {
             paths,
@@ -318,6 +324,7 @@ impl SettingsApp {
             auto_select_imported: true,
             benchmark_running: false,
             last_benchmark: None,
+            update_checker,
             toast: None,
             exit_deadline: exit_after_secs.map(|s| Instant::now() + Duration::from_secs(s)),
         }
@@ -698,6 +705,7 @@ impl eframe::App for SettingsApp {
         apply_theme(&ctx, self.theme, self.ui_scale);
         self.poll_ipc(&ctx);
         self.poll_download();
+        self.update_checker.poll();
         self.update_mic_subscription_and_calibration();
 
         let p = self.palette();
@@ -919,6 +927,10 @@ impl eframe::App for SettingsApp {
                     SettingsPage::About => pages::about::show(self, ui),
                 });
             });
+
+        self.update_checker
+            .show_popup_if_ready(&ctx, p, self.active_download.is_some());
+        self.update_checker.show_details_window(&ctx, p);
     }
 }
 

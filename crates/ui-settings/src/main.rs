@@ -9,6 +9,7 @@ mod downloader;
 mod ipc_client;
 mod pages;
 mod theme;
+mod update_checker;
 
 use anyhow::Result;
 use clap::Parser;

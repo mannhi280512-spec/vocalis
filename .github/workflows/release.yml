@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - "main"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Chạy thử nghiệm (không tạo tag/release thật)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Tự động phiên bản, CHANGELOG & GitHub Release
+    runs-on: windows-latest
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Tính phiên bản tiếp theo từ .changes/
+        id: preview
+        shell: pwsh
+        run: |
+          $json = pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/version-preview.ps1 -Json | ConvertFrom-Json
+          "current=$($json.current)" >> $env:GITHUB_OUTPUT
+          "next=$($json.next)" >> $env:GITHUB_OUTPUT
+          "bump=$($json.bump)" >> $env:GITHUB_OUTPUT
+          "count=$($json.changesCount)" >> $env:GITHUB_OUTPUT
+          Write-Host "Current: $($json.current) | Next: $($json.next) | Bump: $($json.bump) | Pending changes: $($json.changesCount)"
+
+      - name: Kiểm tra nếu không có thay đổi cần phát hành
+        if: steps.preview.outputs.bump == 'none'
+        shell: pwsh
+        run: |
+          Write-Host "Không có ghi chú phát hành nào làm tăng phiên bản. Bỏ qua release."
+
+      - name: Chuẩn bị bản phát hành (dry-run hoặc Release PR)
+        if: steps.preview.outputs.bump != 'none'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $nextVer = "${{ steps.preview.outputs.next }}"
+          $tag = "v$nextVer"
+          $existingTag = git tag -l $tag
+          if ($existingTag) {
+            Write-Host "Tag $tag đã tồn tại — bỏ qua để chống phát hành trùng."
+            exit 0
+          }
+          $isDryRun = "${{ github.event.inputs.dry_run }}" -eq "true"
+          if ($isDryRun) {
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/release-prepare.ps1 -DryRun
+            exit 0
+          }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/release-prepare.ps1
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/release-verify.ps1
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          $branch = "release/$tag"
+          $remoteBranch = git ls-remote --heads origin $branch
+          if ($remoteBranch) {
+            Write-Host "Nhánh $branch đã tồn tại — cập nhật kiểm tra trước khi tạo PR."
+            exit 0
+          }
+
+          git checkout -b $branch
+          git add Cargo.toml VERSION installer/vocalis.iss CHANGELOG.md update-manifest.json .changes/
+          git commit -m "chore(release): phát hành $tag [skip ci]"
+          git push origin $branch
+
+          # Tạo Release PR (không phá bảo vệ nhánh main)
+          gh pr create `
+            --base main `
+            --head $branch `
+            --title "chore(release): phát hành $tag" `
+            --body "Tự động tổng hợp ghi chú cập nhật từ `.changes/`, nâng phiên bản lên **$tag**, cập nhật `CHANGELOG.md` và `update-manifest.json`. Vui lòng review và merge PR này để hoàn tất phát hành."

@@ -1,0 +1,21 @@
+{
+  "version": "0.1.0",
+  "releaseDate": "2026-12-30",
+  "title": "Vocalis v0.1.0 — Phiên bản nền tảng",
+  "features": [
+    "Điều khiển máy tính bằng giọng nói 100% offline song ngữ Việt–Anh (Vosk/Kaldi).",
+    "Đọc chính tả tiếng Việt có dấu bằng Whisper.cpp / VinAI PhoWhisper.",
+    "Giao diện Cài đặt Material 3 Expressive & Liquid Glass hỗ trợ trợ năng (AccessKit).",
+    "Hệ thống Dynamic Island Status Bar và Mouse Grid overlay trên Windows."
+  ],
+  "improvements": [
+    "Tối ưu hiệu năng release (LTO, AVX2/FMA/F16C) và EcoQoS.",
+    "Tích hợp hệ thống tự động hóa Git, CI/CD, Semantic Versioning và kiểm tra cập nhật."
+  ],
+  "fixes": [],
+  "importantNotes": [
+    "Tiến trình chính vocalis.exe vẫn 100% offline, không gửi telemetry hay kết nối Internet.",
+    "Chức năng kiểm tra cập nhật chỉ chạy trong cửa sổ Cài đặt (vocalis-settings.exe)."
+  ],
+  "releaseUrl": ""
+}
