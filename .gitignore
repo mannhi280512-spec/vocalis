@@ -10,3 +10,5 @@
 
 # Locally recorded audio fixtures (may contain user voice)
 /tests/fixtures/*.local.wav
+*.bin
+*.exe
