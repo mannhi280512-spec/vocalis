@@ -2,11 +2,13 @@
 //! dropdown chọn chủ đề (Liquid Glass Dark / Liquid Glass Light / High Contrast), phóng đại 100–250%,
 //! phản hồi Beep & TTS, thanh trạng thái kính mờ, Lưới chuột và ngưỡng confidence cho giọng yếu/ngọng.
 
+use core_common::IpcCommand;
 use eframe::egui;
 
 use crate::app::SettingsApp;
 use crate::theme::{
     ThemeKind, m3_card, m3_outlined_button, m3_page_header, m3_primary_button, m3_switch,
+    m3_tonal_button,
 };
 
 pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
@@ -288,6 +290,99 @@ pub fn show(app: &mut SettingsApp, ui: &mut egui::Ui) {
                     .changed()
                 {
                     app.dirty = true;
+                }
+            });
+        },
+    );
+
+    // Card 3.5: Gợi ý trước đường đi & Hiệu ứng nổi bật của Agent
+    m3_card(
+        ui,
+        p,
+        "Hiệu ứng Agent & Gợi ý trước đường đi",
+        Some(
+            "Vẽ đường dẫn động, vòng ngắm mục tiêu, sóng lan tỏa, nhãn hành động nổi và hào quang viền màn hình trước khi Agent thực thi (100% offline, click-through).",
+        ),
+        |ui| {
+            if m3_switch(
+                ui,
+                p,
+                &mut app.settings.overlay.agent_effects_enabled,
+                "Bật gợi ý trước đường đi & hiệu ứng Agent",
+                Some("Hiển thị lộ trình gợi ý ngắn trước khi Agent tự động di chuyển, bấm chuột hoặc chạy Macro."),
+            )
+            .changed()
+            {
+                app.dirty = true;
+            }
+
+            ui.add_enabled_ui(app.settings.overlay.agent_effects_enabled, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Thời gian xem trước đường đi (ms):");
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut app.settings.overlay.agent_preview_ms, 0..=800)
+                                .step_by(50.0)
+                                .suffix(" ms"),
+                        )
+                        .changed()
+                    {
+                        app.dirty = true;
+                    }
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Mặc định 350 ms: vẽ đường đi dự kiến rồi tự chạy ngay; đặt 0 ms để chạy tức thì chỉ kèm hiệu ứng nổi bật.",
+                    )
+                    .small()
+                    .color(p.text_secondary),
+                );
+
+                ui.add_space(4.0);
+                if m3_switch(
+                    ui,
+                    p,
+                    &mut app.settings.overlay.agent_path_preview,
+                    "Đường dẫn động, vòng ngắm mục tiêu & sóng lan tỏa",
+                    Some("Vẽ đường cong phát sáng có mũi tên, đánh số bước kéo thả/Macro và vòng sóng khi click."),
+                )
+                .changed()
+                {
+                    app.dirty = true;
+                }
+                if m3_switch(
+                    ui,
+                    p,
+                    &mut app.settings.overlay.agent_screen_aura,
+                    "Hào quang phát sáng viền màn hình (Agent Active Aura)",
+                    Some("Tỏa viền sáng Siri quanh 4 cạnh màn hình & Dynamic Island mỗi khi Agent đang thực thi."),
+                )
+                .changed()
+                {
+                    app.dirty = true;
+                }
+                if m3_switch(
+                    ui,
+                    p,
+                    &mut app.settings.overlay.agent_action_badge,
+                    "Nhãn hành động nổi (Action Badge) cạnh điểm đích",
+                    Some("Hiển thị hộp nhỏ ghi tên thao tác (Nhấp đúp, Kéo thả, Cuộn...) kèm thanh tiến trình."),
+                )
+                .changed()
+                {
+                    app.dirty = true;
+                }
+
+                ui.add_space(8.0);
+                if m3_tonal_button(ui, p, "⚡ Xem thử hiệu ứng đường đi Agent").clicked() {
+                    if app.ipc.is_connected() {
+                        let id = app.ipc.send(IpcCommand::PreviewAgentDemo);
+                        app.pending.track(id, "preview_agent_demo");
+                        app.set_toast("Đang phát bản xem thử đường đi & hiệu ứng Agent (chỉ hiển thị, không bấm chuột thật)...");
+                    } else {
+                        app.set_toast("Hãy mở vocalis.exe trước để xem thử hiệu ứng Agent trực tiếp trên màn hình.");
+                    }
                 }
             });
         },

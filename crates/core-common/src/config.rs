@@ -205,6 +205,16 @@ pub struct OverlaySettings {
     pub theme: String,
     pub high_contrast: bool,
     pub follow_system_high_contrast: bool,
+    /// Bật lớp gợi ý trước đường đi & hiệu ứng nổi bật của Agent trên màn hình.
+    pub agent_effects_enabled: bool,
+    /// Thời gian gợi ý trước đường đi (ms) trước khi Agent tự động thực thi (0 = chạy ngay).
+    pub agent_preview_ms: u32,
+    /// Bật hào quang phát sáng viền màn hình (Agent Active Aura) khi Agent hoạt động.
+    pub agent_screen_aura: bool,
+    /// Bật đường dẫn động, vòng ngắm mục tiêu & sóng lan tỏa khi click/kéo/cuộn.
+    pub agent_path_preview: bool,
+    /// Bật nhãn hành động nổi (Action Badge) cạnh điểm đích.
+    pub agent_action_badge: bool,
 }
 
 impl Default for OverlaySettings {
@@ -215,6 +225,11 @@ impl Default for OverlaySettings {
             theme: "liquid-glass-dark".to_string(),
             high_contrast: true,
             follow_system_high_contrast: true,
+            agent_effects_enabled: true,
+            agent_preview_ms: 350,
+            agent_screen_aura: true,
+            agent_path_preview: true,
+            agent_action_badge: true,
         }
     }
 }
@@ -276,5 +291,10 @@ vad_sensitivity = 80
         assert_eq!(parsed.audio.vad_sensitivity, 80);
         assert_eq!(parsed.audio.preroll_ms, 300);
         assert_eq!(parsed.grid.nudge_step_px, 8);
+        assert!(parsed.overlay.agent_effects_enabled);
+        assert_eq!(parsed.overlay.agent_preview_ms, 350);
+        assert!(parsed.overlay.agent_screen_aura);
+        assert!(parsed.overlay.agent_path_preview);
+        assert!(parsed.overlay.agent_action_badge);
     }
 }

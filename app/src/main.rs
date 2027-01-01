@@ -193,12 +193,13 @@ fn main() -> Result<()> {
 }
 
 fn cmd_selftest() -> Result<()> {
-    use ui_overlay::{StatusBarState, UiCmd, UiRuntime, UiSpawnOptions};
+    use ui_overlay::{AgentEffectStyle, StatusBarState, UiCmd, UiRuntime, UiSpawnOptions};
 
     let (ev_tx, _ev_rx) = bounded(16);
     let runtime = UiRuntime::spawn(
         UiSpawnOptions {
             initial_status: StatusBarState::default(),
+            agent_fx_style: AgentEffectStyle::default(),
             beep_enabled: false,
             tts_enabled: false,
             feedback_volume: 0.0,

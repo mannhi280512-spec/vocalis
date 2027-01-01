@@ -9,6 +9,7 @@ use std::time::Instant;
 use core_common::{BeepKind, Lang, MicStatus, ModeSummary};
 use crossbeam_channel::{Sender, bounded};
 
+use crate::agent_fx::{AgentEffectStyle, AgentImpactEvent, AgentPlanPreview};
 use crate::error::UiError;
 use crate::grid::render::GridRenderData;
 use crate::status_bar::{OverlayPosition, OverlayTheme, StatusBarState};
@@ -18,6 +19,7 @@ use crate::tray::TrayAction;
 #[derive(Debug, Clone)]
 pub struct UiSpawnOptions {
     pub initial_status: StatusBarState,
+    pub agent_fx_style: AgentEffectStyle,
     pub beep_enabled: bool,
     pub tts_enabled: bool,
     pub feedback_volume: f32,
@@ -46,6 +48,14 @@ pub enum UiCmd {
         requested_at: Instant,
     },
     HideGrid,
+    /// Hiển thị gợi ý đường đi, vòng ngắm mục tiêu, nhãn nổi & hào quang Agent trước khi thực thi.
+    PreviewAgentPlan(AgentPlanPreview),
+    /// Phát sóng lan tỏa & nhấn sáng hào quang tại điểm Agent vừa thực thi.
+    TriggerAgentImpact(AgentImpactEvent),
+    /// Xóa ngay toàn bộ hiệu ứng gợi ý đường đi & hào quang Agent (khi hủy/dừng/tạm dừng).
+    ClearAgentEffects,
+    /// Cập nhật cấu hình lớp hiệu ứng Agent (hot-reload từ Settings).
+    UpdateAgentEffectStyle(AgentEffectStyle),
     PlayBeep(BeepKind),
     Speak {
         text: String,
@@ -243,6 +253,9 @@ mod win_ui {
     use windows::core::w;
 
     use super::{SelfTestReport, UiCmd, UiEvent, UiSpawnOptions, WM_APP_WAKE};
+    use crate::agent_fx::{
+        AgentFxWindow, AgentImpactEvent, AgentPlanPreview, AgentStepKind, AgentWaypoint,
+    };
     use crate::dpi::current_gdi_object_count;
     use crate::feedback::{Beeper, TtsEngine};
     use crate::grid::render::{GridOverlayWindow, GridRenderData};
@@ -260,6 +273,7 @@ mod win_ui {
         event_tx: Sender<UiEvent>,
         status_bar: StatusBarWindow,
         grid: GridOverlayWindow,
+        agent_fx: AgentFxWindow,
         tray: Option<TrayController>,
         taskbar_created_msg: u32,
         current_mode: ModeSummary,
@@ -297,6 +311,13 @@ mod win_ui {
         };
         let grid = match GridOverlayWindow::create() {
             Ok(g) => g,
+            Err(e) => {
+                let _ = ready_tx.send(Err(e.to_string()));
+                return;
+            }
+        };
+        let agent_fx = match AgentFxWindow::create(opts.agent_fx_style) {
+            Ok(fx) => fx,
             Err(e) => {
                 let _ = ready_tx.send(Err(e.to_string()));
                 return;
@@ -373,6 +394,7 @@ mod win_ui {
             event_tx,
             status_bar,
             grid,
+            agent_fx,
             tray,
             taskbar_created_msg,
             current_mode: init_mode,
@@ -480,9 +502,10 @@ mod win_ui {
                 }
                 WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
                     if !state_ptr.is_null() {
-                        // SAFETY: Vẽ lại Status Bar ngay khi Windows bật/tắt High Contrast hệ thống.
+                        // SAFETY: Vẽ lại Status Bar & Agent FX ngay khi Windows bật/tắt High Contrast hệ thống.
                         let st = unsafe { &mut *state_ptr };
                         st.status_bar.refresh();
+                        st.agent_fx.refresh();
                     }
                     LRESULT(0)
                 }
@@ -596,6 +619,29 @@ mod win_ui {
                 UiCmd::HideGrid => {
                     st.grid.hide();
                 }
+                UiCmd::PreviewAgentPlan(plan) => {
+                    let hold_ms = plan.preview_ms.saturating_add(900);
+                    let island_label = if plan.waypoints.len() > 1 {
+                        format!("{} ({} bước)", plan.action_title, plan.waypoints.len())
+                    } else {
+                        plan.action_title.clone()
+                    };
+                    st.status_bar
+                        .set_agent_activity(true, Some(island_label), hold_ms);
+                    st.agent_fx.preview_plan(plan);
+                }
+                UiCmd::TriggerAgentImpact(impact) => {
+                    let label = (!impact.label.is_empty()).then(|| impact.label.clone());
+                    st.status_bar.set_agent_activity(true, label, 750);
+                    st.agent_fx.trigger_impact(impact);
+                }
+                UiCmd::ClearAgentEffects => {
+                    st.agent_fx.clear();
+                    st.status_bar.set_agent_activity(false, None, 0);
+                }
+                UiCmd::UpdateAgentEffectStyle(style) => {
+                    st.agent_fx.update_style(style);
+                }
                 UiCmd::PlayBeep(kind) => {
                     let dur = st.beeper.play(kind);
                     if dur > 0 {
@@ -693,6 +739,39 @@ mod win_ui {
                         false,
                     );
 
+                    // Kiểm tra thêm vòng đời vẽ Agent FX Overlay (đường đi, vòng ngắm, hào quang, sóng lan tỏa) không rò GDI.
+                    let cx = mon.rect.left + mon.rect.width() / 2;
+                    let cy = mon.rect.top + mon.rect.height() / 2;
+                    for _ in 0..8_u32 {
+                        st.agent_fx.preview_plan(AgentPlanPreview {
+                            origin: (cx - 180, cy - 90),
+                            waypoints: vec![
+                                AgentWaypoint {
+                                    x: cx,
+                                    y: cy,
+                                    kind: AgentStepKind::Drag,
+                                    label: "Bước 1".to_string(),
+                                },
+                                AgentWaypoint {
+                                    x: cx + 180,
+                                    y: cy + 80,
+                                    kind: AgentStepKind::DoubleClick,
+                                    label: "Bước 2".to_string(),
+                                },
+                            ],
+                            action_title: "Kiểm thử Agent FX".to_string(),
+                            preview_ms: 350,
+                        });
+                        st.agent_fx.trigger_impact(AgentImpactEvent {
+                            x: cx + 180,
+                            y: cy + 80,
+                            kind: AgentStepKind::DoubleClick,
+                            label: "Kiểm thử Agent FX".to_string(),
+                        });
+                        st.agent_fx.clear();
+                    }
+                    st.status_bar.set_agent_activity(false, None, 0);
+
                     let gdi_after = current_gdi_object_count();
                     let _ = reply.send(SelfTestReport {
                         cycles,
@@ -704,6 +783,7 @@ mod win_ui {
                 }
                 UiCmd::Quit => {
                     st.grid.hide();
+                    st.agent_fx.clear();
                     // SAFETY: Kết thúc vòng lặp `GetMessageW` sạch sẽ trên UI thread.
                     unsafe { PostQuitMessage(0) };
                     return;
