@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,7 @@ use core_common::{
 };
 use core_input::{
     Action, BuiltinCmd, ExecOutcome, ExecutorConfig, GridOp, InjectStrategy, MouseButton,
-    create_windows_executor,
+    ScrollDir, create_windows_executor,
 };
 use core_nlu::{
     CommandMatcher, DictationOutput, DictationPostProcessor, generate_grammar_for_mode,
@@ -27,12 +27,14 @@ use core_stt::{
     ArbitrationDecision, CommandFinal, CommandRecognizer, DictationEngine, ModelsManifest,
     VoskCommandRecognizer, WhisperConfig, WhisperDictationEngine, arbitrate, benchmark_whisper,
 };
-use crossbeam_channel::{Receiver, Sender, bounded, select, tick};
+use crossbeam_channel::{Receiver, Sender, after, bounded, never, select, tick};
 use tracing::{error, info, warn};
 use ui_overlay::grid::render::GridRenderData;
 use ui_overlay::{
-    GridMode, GridModel, MonitorInfo, OverlayPosition, OverlayTheme, StatusBarState, TrayAction,
-    UiCmd, UiEvent, UiOverlayHandle, UiRuntime, UiSpawnOptions, enum_monitors, monitor_for_cursor,
+    AgentEffectStyle, AgentImpactEvent, AgentPlanPreview, AgentStepKind, AgentWaypoint, GridMode,
+    GridModel, MonitorInfo, OverlayPosition, OverlayTheme, StatusBarState, TrayAction, UiCmd,
+    UiEvent, UiOverlayHandle, UiRuntime, UiSpawnOptions, current_cursor_pos, enum_monitors,
+    monitor_for_cursor, sample_smooth_path,
 };
 
 use crate::autostart;
@@ -93,6 +95,26 @@ enum ExecMsg {
     ReleaseKeys,
     UpdateConfig(ExecutorConfig),
     Shutdown,
+}
+
+/// Tác vụ thực thi có hẹn giờ ngắn sau pha gợi ý trước đường đi của Agent (non-blocking, hủy tức thì được).
+struct PendingAgentExec {
+    run_at: Instant,
+    action: Option<Action>,
+    impact: Option<AgentImpactEvent>,
+}
+
+fn build_agent_fx_style(settings: &Settings) -> AgentEffectStyle {
+    AgentEffectStyle {
+        enabled: settings.overlay.agent_effects_enabled,
+        screen_aura: settings.overlay.agent_screen_aura,
+        path_preview: settings.overlay.agent_path_preview,
+        action_badge: settings.overlay.agent_action_badge,
+        theme: OverlayTheme::from_str_lossy(&settings.overlay.theme),
+        high_contrast: settings.overlay.high_contrast,
+        follow_system_hc: settings.overlay.follow_system_high_contrast,
+        scale: settings.overlay.scale,
+    }
 }
 
 struct LearnSession {
@@ -189,6 +211,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
     );
     let mut grid_session: Option<GridSession> = None;
     let mut learn_session: Option<LearnSession> = None;
+    let mut pending_execs: VecDeque<PendingAgentExec> = VecDeque::new();
     let mut current_mic_status = MicStatus::Ok {
         device_name: bundle.settings.audio.device_id.clone(),
     };
@@ -225,6 +248,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
     let ui_runtime = UiRuntime::spawn(
         UiSpawnOptions {
             initial_status,
+            agent_fx_style: build_agent_fx_style(&bundle.settings),
             beep_enabled: bundle.settings.feedback.beep,
             tts_enabled: bundle.settings.feedback.tts,
             feedback_volume: bundle.settings.feedback.volume,
@@ -337,7 +361,31 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
             break;
         }
 
+        let next_pending_rx = if let Some(front) = pending_execs.front() {
+            after(front.run_at.saturating_duration_since(Instant::now()))
+        } else {
+            never()
+        };
+
         select! {
+            recv(next_pending_rx) -> _ => {
+                let now = Instant::now();
+                while let Some(front) = pending_execs.front() {
+                    if front.run_at > now {
+                        break;
+                    }
+                    let Some(item) = pending_execs.pop_front() else {
+                        break;
+                    };
+                    if let Some(impact) = item.impact {
+                        ui.try_send(UiCmd::TriggerAgentImpact(impact));
+                    }
+                    if let Some(act) = item.action {
+                        let _ = exec_tx.send(ExecMsg::Action(act));
+                    }
+                }
+            }
+
             recv(audio_rx) -> msg => {
                 let Ok(ev) = msg else { break };
                 match ev {
@@ -459,6 +507,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                                 apply_effects(
                                     eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                                     &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                    &mut pending_execs,
                                 );
                             }
                             TrayAction::SetMode(target) => {
@@ -466,6 +515,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                                 apply_effects(
                                     eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                                     &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                    &mut pending_execs,
                                 );
                             }
                             TrayAction::SetLanguage(lang) => {
@@ -473,12 +523,17 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                                 apply_effects(
                                     eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                                     &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                    &mut pending_execs,
                                 );
                             }
                             TrayAction::TogglePauseMic => {
                                 let eff = sm.toggle_pause(now);
                                 let paused = sm.mode_summary() == ModeSummary::Paused;
                                 let _ = sup_ctrl.send(SupervisorControl::SetPaused(paused));
+                                if paused {
+                                    pending_execs.clear();
+                                    ui.try_send(UiCmd::ClearAgentEffects);
+                                }
                                 let st = if paused {
                                     MicStatus::Paused
                                 } else {
@@ -489,6 +544,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                                 apply_effects(
                                     eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                                     &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                    &mut pending_execs,
                                 );
                             }
                             TrayAction::OpenSettings => {
@@ -505,6 +561,10 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                         let eff = sm.toggle_pause(now);
                         let paused = sm.mode_summary() == ModeSummary::Paused;
                         let _ = sup_ctrl.send(SupervisorControl::SetPaused(paused));
+                        if paused {
+                            pending_execs.clear();
+                            ui.try_send(UiCmd::ClearAgentEffects);
+                        }
                         info!(paused, "Caretaker pause hotkey triggered");
                         let st = if paused {
                             MicStatus::Paused
@@ -516,6 +576,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                         apply_effects(
                             eff, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                             &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                            &mut pending_execs,
                         );
                     }
                     UiEvent::FeedbackMutedForMs(ms) => {
@@ -529,6 +590,8 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                         info!(locked, "Windows session lock state changed");
                         let _ = sup_ctrl.send(SupervisorControl::SetPaused(locked));
                         if locked {
+                            pending_execs.clear();
+                            ui.try_send(UiCmd::ClearAgentEffects);
                             ui.try_send(UiCmd::HideGrid);
                             grid_session = None;
                         }
@@ -566,6 +629,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                     &ui,
                     &ipc_broadcaster,
                     &mut learn_session,
+                    &mut pending_execs,
                 );
                 let _ = env.reply_tx.send(resp);
             }
@@ -638,6 +702,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                                 apply_effects(
                                     effects, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                                     &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                    &mut pending_execs,
                                 );
                             }
                         } else if mode != ModeSummary::Paused {
@@ -668,6 +733,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                                     apply_effects(
                                         effects, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                                         &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                        &mut pending_execs,
                                     );
                                 }
                                 ArbitrationDecision::BelowThreshold { lang, text, mean_conf } => {
@@ -736,6 +802,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                             apply_effects(
                                 effects, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                                 &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                                &mut pending_execs,
                             );
                         } else {
                             ui.try_send(UiCmd::PlayBeep(BeepKind::Unknown));
@@ -759,6 +826,19 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                             DictationOutput::Text(clean) => {
                                 info!(text = %clean, "Dictation typing");
                                 ui.try_send(UiCmd::SetLastCommand(clean.clone()));
+                                if bundle.settings.overlay.agent_effects_enabled {
+                                    let (cx, cy) = current_cursor_pos();
+                                    ui.try_send(UiCmd::TriggerAgentImpact(AgentImpactEvent {
+                                        x: cx,
+                                        y: cy,
+                                        kind: AgentStepKind::KeyOrMacro,
+                                        label: if bundle.settings.general.ui_language == Lang::Vi {
+                                            "Đọc chính tả".to_string()
+                                        } else {
+                                            "Dictating".to_string()
+                                        },
+                                    }));
+                                }
                                 let _ = exec_tx.send(ExecMsg::Dictation(clean));
                             }
                             DictationOutput::ScratchLast => {
@@ -834,6 +914,7 @@ pub fn run_engine(paths: &VocalisPaths, exit_after: Option<u64>, user_sid: &str)
                     apply_effects(
                         effects, &mut sm, &bundle, &cmd_stt_tx, &exec_tx,
                         &sup_ctrl, &ui, &ipc_broadcaster, &mut dictation_post, &mut grid_session,
+                        &mut pending_execs,
                     );
                 }
 
@@ -945,6 +1026,9 @@ fn apply_config_reload(
                 high_contrast: new_bundle.settings.overlay.high_contrast,
                 follow_system_hc: new_bundle.settings.overlay.follow_system_high_contrast,
             });
+            ui.try_send(UiCmd::UpdateAgentEffectStyle(build_agent_fx_style(
+                &new_bundle.settings,
+            )));
             let _ = sup_ctrl.send(SupervisorControl::SetSensitivity(
                 new_bundle.settings.audio.vad_sensitivity,
             ));
@@ -992,6 +1076,7 @@ fn handle_ipc_request(
     ui: &UiOverlayHandle,
     broadcaster: &IpcBroadcaster,
     learn_session: &mut Option<LearnSession>,
+    pending_execs: &mut VecDeque<PendingAgentExec>,
 ) -> IpcResponse {
     let id = req.id;
     match req.cmd {
@@ -1113,6 +1198,108 @@ fn handle_ipc_request(
             launch_or_focus_settings(broadcaster);
             IpcResponse::ok_empty(id)
         }
+        IpcCommand::PreviewAgentDemo => {
+            let monitors = enum_monitors();
+            let mon = monitor_for_cursor(&monitors);
+            let origin = current_cursor_pos();
+            let r = mon.work_rect;
+            let w = r.width().max(400);
+            let h = r.height().max(300);
+
+            let wp1 = (r.left + (w * 32) / 100, r.top + (h * 42) / 100);
+            let wp2 = (r.left + (w * 64) / 100, r.top + (h * 34) / 100);
+            let wp3 = (r.left + (w * 54) / 100, r.top + (h * 64) / 100);
+            let is_vi = bundle.settings.general.ui_language == Lang::Vi;
+            let preview_ms = bundle.settings.overlay.agent_preview_ms.clamp(450, 1200);
+
+            let plan = AgentPlanPreview {
+                origin,
+                waypoints: vec![
+                    AgentWaypoint {
+                        x: wp1.0,
+                        y: wp1.1,
+                        kind: AgentStepKind::Move,
+                        label: if is_vi {
+                            "Điểm 1 · Di chuyển".to_string()
+                        } else {
+                            "Step 1 · Move".to_string()
+                        },
+                    },
+                    AgentWaypoint {
+                        x: wp2.0,
+                        y: wp2.1,
+                        kind: AgentStepKind::Drag,
+                        label: if is_vi {
+                            "Điểm 2 · Kéo thả".to_string()
+                        } else {
+                            "Step 2 · Drag".to_string()
+                        },
+                    },
+                    AgentWaypoint {
+                        x: wp3.0,
+                        y: wp3.1,
+                        kind: AgentStepKind::DoubleClick,
+                        label: if is_vi {
+                            "Điểm 3 · Nhấp đúp".to_string()
+                        } else {
+                            "Step 3 · Double click".to_string()
+                        },
+                    },
+                ],
+                action_title: if is_vi {
+                    "Xem thử lộ trình Agent".to_string()
+                } else {
+                    "Agent Trajectory Demo".to_string()
+                },
+                preview_ms,
+            };
+            ui.try_send(UiCmd::PreviewAgentPlan(plan));
+
+            let base = Instant::now();
+            pending_execs.push_back(PendingAgentExec {
+                run_at: base + Duration::from_millis(u64::from(preview_ms)),
+                action: None,
+                impact: Some(AgentImpactEvent {
+                    x: wp1.0,
+                    y: wp1.1,
+                    kind: AgentStepKind::Click,
+                    label: if is_vi {
+                        "Điểm 1 · Đã chọn".to_string()
+                    } else {
+                        "Step 1 · Selected".to_string()
+                    },
+                }),
+            });
+            pending_execs.push_back(PendingAgentExec {
+                run_at: base + Duration::from_millis(u64::from(preview_ms) + 220),
+                action: None,
+                impact: Some(AgentImpactEvent {
+                    x: wp2.0,
+                    y: wp2.1,
+                    kind: AgentStepKind::Drag,
+                    label: if is_vi {
+                        "Điểm 2 · Kéo thả".to_string()
+                    } else {
+                        "Step 2 · Drag".to_string()
+                    },
+                }),
+            });
+            pending_execs.push_back(PendingAgentExec {
+                run_at: base + Duration::from_millis(u64::from(preview_ms) + 460),
+                action: None,
+                impact: Some(AgentImpactEvent {
+                    x: wp3.0,
+                    y: wp3.1,
+                    kind: AgentStepKind::DoubleClick,
+                    label: if is_vi {
+                        "Điểm 3 · Nhấp đúp".to_string()
+                    } else {
+                        "Step 3 · Double click".to_string()
+                    },
+                }),
+            });
+            IpcResponse::ok_empty(id)
+        }
     }
 }
 
@@ -1198,6 +1385,7 @@ fn apply_effects(
     broadcaster: &IpcBroadcaster,
     dictation_post: &mut DictationPostProcessor,
     grid_session: &mut Option<GridSession>,
+    pending_execs: &mut VecDeque<PendingAgentExec>,
 ) {
     for eff in effects {
         match eff {
@@ -1213,17 +1401,29 @@ fn apply_effects(
                 }
 
                 if new_mode == ModeSummary::Grid {
+                    let origin = current_cursor_pos();
                     let gs = GridSession::open_on_cursor(&bundle.settings);
                     let (cx, cy) = gs.model.target_point();
                     ui.try_send(UiCmd::ShowGrid {
                         data: gs.render_data(&bundle.settings),
                         requested_at: Instant::now(),
                     });
-                    let _ = exec_tx.send(ExecMsg::Action(Action::Move {
-                        x: cx,
-                        y: cy,
-                        relative: false,
-                    }));
+                    let title = if bundle.settings.general.ui_language == Lang::Vi {
+                        "Lưới chuột".to_string()
+                    } else {
+                        "Mouse grid".to_string()
+                    };
+                    schedule_agent_move(
+                        origin,
+                        (cx, cy),
+                        AgentStepKind::Move,
+                        title,
+                        bundle.settings.overlay.agent_preview_ms.min(180),
+                        &bundle.settings,
+                        ui,
+                        exec_tx,
+                        pending_execs,
+                    );
                     *grid_session = Some(gs);
                 } else if grid_session.is_some() {
                     ui.try_send(UiCmd::HideGrid);
@@ -1269,6 +1469,8 @@ fn apply_effects(
                 });
             }
             SmEffect::ReleaseKeys => {
+                pending_execs.clear();
+                ui.try_send(UiCmd::ClearAgentEffects);
                 let _ = exec_tx.send(ExecMsg::ReleaseKeys);
             }
             SmEffect::Execute(action) => {
@@ -1283,6 +1485,7 @@ fn apply_effects(
                     broadcaster,
                     dictation_post,
                     grid_session,
+                    pending_execs,
                 );
             }
             SmEffect::StatusMessage(msg) => {
@@ -1305,10 +1508,66 @@ fn handle_execute_action(
     broadcaster: &IpcBroadcaster,
     dictation_post: &mut DictationPostProcessor,
     grid_session: &mut Option<GridSession>,
+    pending_execs: &mut VecDeque<PendingAgentExec>,
 ) {
+    let is_vi = bundle.settings.general.ui_language == Lang::Vi;
+    let preview_ms = bundle.settings.overlay.agent_preview_ms.min(1_200);
+
     match action {
         Action::Grid { op } => {
             if let Some(gs) = grid_session.as_mut() {
+                let origin = current_cursor_pos();
+                let label = match &op {
+                    GridOp::Select(n) => {
+                        if is_vi {
+                            format!("Ô {n}")
+                        } else {
+                            format!("Cell {n}")
+                        }
+                    }
+                    GridOp::NudgeLeft => {
+                        if is_vi {
+                            "Nhích trái".to_string()
+                        } else {
+                            "Nudge left".to_string()
+                        }
+                    }
+                    GridOp::NudgeRight => {
+                        if is_vi {
+                            "Nhích phải".to_string()
+                        } else {
+                            "Nudge right".to_string()
+                        }
+                    }
+                    GridOp::NudgeUp => {
+                        if is_vi {
+                            "Nhích lên".to_string()
+                        } else {
+                            "Nudge up".to_string()
+                        }
+                    }
+                    GridOp::NudgeDown => {
+                        if is_vi {
+                            "Nhích xuống".to_string()
+                        } else {
+                            "Nudge down".to_string()
+                        }
+                    }
+                    GridOp::Back => {
+                        if is_vi {
+                            "Quay lại".to_string()
+                        } else {
+                            "Grid back".to_string()
+                        }
+                    }
+                    GridOp::Monitor(idx) => {
+                        if is_vi {
+                            format!("Màn hình {idx}")
+                        } else {
+                            format!("Monitor {idx}")
+                        }
+                    }
+                };
                 let maybe_pt = match op {
                     GridOp::Select(n) => gs.model.select_cell(n),
                     GridOp::NudgeLeft => Some(gs.model.nudge(-1, 0)),
@@ -1331,11 +1590,17 @@ fn handle_execute_action(
                         data: gs.render_data(&bundle.settings),
                         requested_at: Instant::now(),
                     });
-                    let _ = exec_tx.send(ExecMsg::Action(Action::Move {
-                        x,
-                        y,
-                        relative: false,
-                    }));
+                    schedule_agent_move(
+                        origin,
+                        (x, y),
+                        AgentStepKind::Move,
+                        label,
+                        preview_ms.min(160),
+                        &bundle.settings,
+                        ui,
+                        exec_tx,
+                        pending_execs,
+                    );
                 }
             }
         }
@@ -1347,12 +1612,25 @@ fn handle_execute_action(
                     data: gs.render_data(&bundle.settings),
                     requested_at: Instant::now(),
                 });
+                if bundle.settings.overlay.agent_effects_enabled {
+                    ui.try_send(UiCmd::TriggerAgentImpact(AgentImpactEvent {
+                        x: pt.0,
+                        y: pt.1,
+                        kind: AgentStepKind::Drag,
+                        label: if is_vi {
+                            "Đánh dấu điểm kéo".to_string()
+                        } else {
+                            "Drag point marked".to_string()
+                        },
+                    }));
+                }
             }
         }
         Action::DragDrop => {
             if let Some(gs) = grid_session.as_mut()
                 && let Some((mx, my)) = gs.model.take_drag_mark()
             {
+                let origin = current_cursor_pos();
                 let (tx, ty) = gs.model.target_point();
                 ui.try_send(UiCmd::HideGrid);
                 *grid_session = None;
@@ -1375,34 +1653,79 @@ fn handle_execute_action(
                     broadcaster,
                     dictation_post,
                     grid_session,
+                    pending_execs,
                 );
-                let drag_seq = Action::Sequence {
-                    steps: vec![
-                        Action::Move {
-                            x: mx,
-                            y: my,
-                            relative: false,
-                        },
-                        Action::Delay { ms: 30 },
-                        Action::MouseDown {
-                            button: MouseButton::Left,
-                        },
-                        Action::Delay { ms: 60 },
-                        Action::Move {
-                            x: tx,
-                            y: ty,
-                            relative: false,
-                        },
-                        Action::Delay { ms: 60 },
-                        Action::MouseUp {
-                            button: MouseButton::Left,
-                        },
-                    ],
+
+                let smooth = bundle.settings.overlay.agent_effects_enabled;
+                let mut steps = Vec::new();
+                push_move_steps(&mut steps, origin, (mx, my), smooth);
+                steps.push(Action::Delay { ms: 30 });
+                steps.push(Action::MouseDown {
+                    button: MouseButton::Left,
+                });
+                steps.push(Action::Delay { ms: 60 });
+                push_move_steps(&mut steps, (mx, my), (tx, ty), smooth);
+                steps.push(Action::Delay { ms: 60 });
+                steps.push(Action::MouseUp {
+                    button: MouseButton::Left,
+                });
+                let drag_seq = Action::Sequence { steps };
+
+                let title = if is_vi {
+                    "Kéo thả".to_string()
+                } else {
+                    "Drag & drop".to_string()
                 };
-                let _ = exec_tx.send(ExecMsg::Action(drag_seq));
+                if bundle.settings.overlay.agent_effects_enabled {
+                    let plan = AgentPlanPreview {
+                        origin,
+                        waypoints: vec![
+                            AgentWaypoint {
+                                x: mx,
+                                y: my,
+                                kind: AgentStepKind::Drag,
+                                label: if is_vi {
+                                    "Giữ chuột".to_string()
+                                } else {
+                                    "Grab".to_string()
+                                },
+                            },
+                            AgentWaypoint {
+                                x: tx,
+                                y: ty,
+                                kind: AgentStepKind::Drag,
+                                label: if is_vi {
+                                    "Thả tại đây".to_string()
+                                } else {
+                                    "Drop here".to_string()
+                                },
+                            },
+                        ],
+                        action_title: title.clone(),
+                        preview_ms,
+                    };
+                    let impact = AgentImpactEvent {
+                        x: tx,
+                        y: ty,
+                        kind: AgentStepKind::Drag,
+                        label: title,
+                    };
+                    dispatch_preview_and_exec(
+                        plan,
+                        drag_seq,
+                        Some(impact),
+                        preview_ms,
+                        ui,
+                        exec_tx,
+                        pending_execs,
+                    );
+                } else {
+                    let _ = exec_tx.send(ExecMsg::Action(drag_seq));
+                }
             }
         }
         Action::Click { button, count } if grid_session.is_some() => {
+            let origin = current_cursor_pos();
             let target_pt = grid_session.as_ref().map(|gs| gs.model.target_point());
             ui.try_send(UiCmd::HideGrid);
             *grid_session = None;
@@ -1425,20 +1748,47 @@ fn handle_execute_action(
                 broadcaster,
                 dictation_post,
                 grid_session,
+                pending_execs,
             );
             if let Some((x, y)) = target_pt {
-                let seq = Action::Sequence {
-                    steps: vec![
-                        Action::Move {
+                let smooth = bundle.settings.overlay.agent_effects_enabled;
+                let mut steps = Vec::new();
+                push_move_steps(&mut steps, origin, (x, y), smooth);
+                steps.push(Action::Delay { ms: 15 });
+                steps.push(Action::Click { button, count });
+                let seq = Action::Sequence { steps };
+
+                if bundle.settings.overlay.agent_effects_enabled {
+                    let (kind, title) = describe_click(button, count, is_vi);
+                    let plan = AgentPlanPreview {
+                        origin,
+                        waypoints: vec![AgentWaypoint {
                             x,
                             y,
-                            relative: false,
-                        },
-                        Action::Delay { ms: 15 },
-                        Action::Click { button, count },
-                    ],
-                };
-                let _ = exec_tx.send(ExecMsg::Action(seq));
+                            kind,
+                            label: title.clone(),
+                        }],
+                        action_title: title.clone(),
+                        preview_ms,
+                    };
+                    let impact = AgentImpactEvent {
+                        x,
+                        y,
+                        kind,
+                        label: title,
+                    };
+                    dispatch_preview_and_exec(
+                        plan,
+                        seq,
+                        Some(impact),
+                        preview_ms,
+                        ui,
+                        exec_tx,
+                        pending_execs,
+                    );
+                } else {
+                    let _ = exec_tx.send(ExecMsg::Action(seq));
+                }
             }
         }
         Action::Builtin {
@@ -1508,7 +1858,517 @@ fn handle_execute_action(
             });
         }
         other => {
-            let _ = exec_tx.send(ExecMsg::Action(other));
+            if !bundle.settings.overlay.agent_effects_enabled {
+                let _ = exec_tx.send(ExecMsg::Action(other));
+                return;
+            }
+            let origin = current_cursor_pos();
+            let (plan, impact, exec_action, delay_ms) =
+                build_plan_for_action(other, origin, is_vi, preview_ms);
+            dispatch_preview_and_exec(
+                plan,
+                exec_action,
+                Some(impact),
+                delay_ms,
+                ui,
+                exec_tx,
+                pending_execs,
+            );
+        }
+    }
+}
+
+fn describe_click(button: MouseButton, count: u8, is_vi: bool) -> (AgentStepKind, String) {
+    match (button, count) {
+        (MouseButton::Right, _) => (
+            AgentStepKind::RightClick,
+            if is_vi {
+                "Nhấp phải".to_string()
+            } else {
+                "Right click".to_string()
+            },
+        ),
+        (MouseButton::Middle, _) => (
+            AgentStepKind::Click,
+            if is_vi {
+                "Nhấp giữa".to_string()
+            } else {
+                "Middle click".to_string()
+            },
+        ),
+        (MouseButton::Left, c) if c >= 2 => (
+            AgentStepKind::DoubleClick,
+            if is_vi {
+                "Nhấp đúp".to_string()
+            } else {
+                "Double click".to_string()
+            },
+        ),
+        _ => (
+            AgentStepKind::Click,
+            if is_vi {
+                "Nhấp chuột".to_string()
+            } else {
+                "Click".to_string()
+            },
+        ),
+    }
+}
+
+fn push_move_steps(steps: &mut Vec<Action>, from: (i32, i32), to: (i32, i32), smooth: bool) {
+    if !smooth {
+        steps.push(Action::Move {
+            x: to.0,
+            y: to.1,
+            relative: false,
+        });
+        return;
+    }
+    let pts = sample_smooth_path(from, to, 8);
+    let last_idx = pts.len().saturating_sub(1);
+    for (i, (px, py)) in pts.into_iter().enumerate() {
+        steps.push(Action::Move {
+            x: px,
+            y: py,
+            relative: false,
+        });
+        if i < last_idx {
+            steps.push(Action::Delay { ms: 9 });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn schedule_agent_move(
+    origin: (i32, i32),
+    target: (i32, i32),
+    kind: AgentStepKind,
+    title: String,
+    delay_ms: u32,
+    settings: &Settings,
+    ui: &UiOverlayHandle,
+    exec_tx: &Sender<ExecMsg>,
+    pending_execs: &mut VecDeque<PendingAgentExec>,
+) {
+    if !settings.overlay.agent_effects_enabled {
+        let _ = exec_tx.send(ExecMsg::Action(Action::Move {
+            x: target.0,
+            y: target.1,
+            relative: false,
+        }));
+        return;
+    }
+    let mut steps = Vec::new();
+    push_move_steps(&mut steps, origin, target, true);
+    let exec_action = if steps.len() == 1 {
+        steps.pop().unwrap_or(Action::Move {
+            x: target.0,
+            y: target.1,
+            relative: false,
+        })
+    } else {
+        Action::Sequence { steps }
+    };
+    let plan = AgentPlanPreview {
+        origin,
+        waypoints: vec![AgentWaypoint {
+            x: target.0,
+            y: target.1,
+            kind,
+            label: title.clone(),
+        }],
+        action_title: title.clone(),
+        preview_ms: delay_ms.max(120),
+    };
+    let impact = AgentImpactEvent {
+        x: target.0,
+        y: target.1,
+        kind,
+        label: title,
+    };
+    dispatch_preview_and_exec(
+        plan,
+        exec_action,
+        Some(impact),
+        delay_ms,
+        ui,
+        exec_tx,
+        pending_execs,
+    );
+}
+
+fn dispatch_preview_and_exec(
+    plan: AgentPlanPreview,
+    action: Action,
+    impact: Option<AgentImpactEvent>,
+    delay_ms: u32,
+    ui: &UiOverlayHandle,
+    exec_tx: &Sender<ExecMsg>,
+    pending_execs: &mut VecDeque<PendingAgentExec>,
+) {
+    ui.try_send(UiCmd::PreviewAgentPlan(plan));
+    if delay_ms == 0 {
+        if let Some(imp) = impact {
+            ui.try_send(UiCmd::TriggerAgentImpact(imp));
+        }
+        let _ = exec_tx.send(ExecMsg::Action(action));
+    } else {
+        pending_execs.push_back(PendingAgentExec {
+            run_at: Instant::now() + Duration::from_millis(u64::from(delay_ms)),
+            action: Some(action),
+            impact,
+        });
+    }
+}
+
+/// Xây dựng kế hoạch gợi ý đường đi & nhãn nổi cho mọi `Action` tổng quát (Click, Move, Scroll, Sequence, Key, Launch...).
+fn build_plan_for_action(
+    action: Action,
+    origin: (i32, i32),
+    is_vi: bool,
+    preview_ms: u32,
+) -> (AgentPlanPreview, AgentImpactEvent, Action, u32) {
+    match action {
+        Action::Move { x, y, relative } => {
+            let target = if relative {
+                (origin.0 + x, origin.1 + y)
+            } else {
+                (x, y)
+            };
+            let title = if is_vi {
+                "Di chuyển chuột".to_string()
+            } else {
+                "Move pointer".to_string()
+            };
+            let mut steps = Vec::new();
+            push_move_steps(&mut steps, origin, target, true);
+            let smooth_action = Action::Sequence { steps };
+            let plan = AgentPlanPreview {
+                origin,
+                waypoints: vec![AgentWaypoint {
+                    x: target.0,
+                    y: target.1,
+                    kind: AgentStepKind::Move,
+                    label: title.clone(),
+                }],
+                action_title: title.clone(),
+                preview_ms: preview_ms.max(120),
+            };
+            let impact = AgentImpactEvent {
+                x: target.0,
+                y: target.1,
+                kind: AgentStepKind::Move,
+                label: title,
+            };
+            (plan, impact, smooth_action, preview_ms)
+        }
+        Action::Click { button, count } => {
+            let (kind, title) = describe_click(button, count, is_vi);
+            let d = preview_ms.min(200);
+            let plan = AgentPlanPreview {
+                origin,
+                waypoints: vec![AgentWaypoint {
+                    x: origin.0,
+                    y: origin.1,
+                    kind,
+                    label: title.clone(),
+                }],
+                action_title: title.clone(),
+                preview_ms: d.max(120),
+            };
+            let impact = AgentImpactEvent {
+                x: origin.0,
+                y: origin.1,
+                kind,
+                label: title,
+            };
+            (plan, impact, Action::Click { button, count }, d)
+        }
+        Action::Scroll { direction, amount } => {
+            let (dx, dy, dir_label) = match direction {
+                ScrollDir::Up => (0, 1, if is_vi { "Cuộn lên" } else { "Scroll up" }),
+                ScrollDir::Down => (
+                    0,
+                    -1,
+                    if is_vi {
+                        "Cuộn xuống"
+                    } else {
+                        "Scroll down"
+                    },
+                ),
+                ScrollDir::Left => (-1, 0, if is_vi { "Cuộn trái" } else { "Scroll left" }),
+                ScrollDir::Right => (
+                    1,
+                    0,
+                    if is_vi {
+                        "Cuộn phải"
+                    } else {
+                        "Scroll right"
+                    },
+                ),
+            };
+            let title = format!("{dir_label} ×{amount}");
+            let kind = AgentStepKind::Scroll { dx, dy };
+            let d = preview_ms.min(180);
+            let plan = AgentPlanPreview {
+                origin,
+                waypoints: vec![AgentWaypoint {
+                    x: origin.0,
+                    y: origin.1,
+                    kind,
+                    label: title.clone(),
+                }],
+                action_title: title.clone(),
+                preview_ms: d.max(120),
+            };
+            let impact = AgentImpactEvent {
+                x: origin.0,
+                y: origin.1,
+                kind,
+                label: title,
+            };
+            (plan, impact, Action::Scroll { direction, amount }, d)
+        }
+        Action::Sequence { steps } => {
+            let mut waypoints: Vec<AgentWaypoint> = Vec::new();
+            let mut cur = origin;
+            let push_or_upgrade = |wps: &mut Vec<AgentWaypoint>,
+                                   x: i32,
+                                   y: i32,
+                                   kind: AgentStepKind,
+                                   label: String| {
+                if let Some(last) = wps.last_mut()
+                    && last.x == x
+                    && last.y == y
+                    && last.kind == AgentStepKind::Move
+                {
+                    last.kind = kind;
+                    last.label = label;
+                    return;
+                }
+                wps.push(AgentWaypoint { x, y, kind, label });
+            };
+            for step in &steps {
+                match step {
+                    Action::Move { x, y, relative } => {
+                        cur = if *relative {
+                            (cur.0 + x, cur.1 + y)
+                        } else {
+                            (*x, *y)
+                        };
+                        waypoints.push(AgentWaypoint {
+                            x: cur.0,
+                            y: cur.1,
+                            kind: AgentStepKind::Move,
+                            label: if is_vi {
+                                "Di chuyển".to_string()
+                            } else {
+                                "Move".to_string()
+                            },
+                        });
+                    }
+                    Action::Click { button, count } => {
+                        let (kind, lbl) = describe_click(*button, *count, is_vi);
+                        push_or_upgrade(&mut waypoints, cur.0, cur.1, kind, lbl);
+                    }
+                    Action::MouseDown { .. } => push_or_upgrade(
+                        &mut waypoints,
+                        cur.0,
+                        cur.1,
+                        AgentStepKind::Drag,
+                        if is_vi {
+                            "Giữ chuột".to_string()
+                        } else {
+                            "Hold".to_string()
+                        },
+                    ),
+                    Action::MouseUp { .. } => push_or_upgrade(
+                        &mut waypoints,
+                        cur.0,
+                        cur.1,
+                        AgentStepKind::Drag,
+                        if is_vi {
+                            "Thả chuột".to_string()
+                        } else {
+                            "Release".to_string()
+                        },
+                    ),
+                    Action::Scroll { direction, .. } => {
+                        let (dx, dy) = match direction {
+                            ScrollDir::Up => (0, 1),
+                            ScrollDir::Down => (0, -1),
+                            ScrollDir::Left => (-1, 0),
+                            ScrollDir::Right => (1, 0),
+                        };
+                        push_or_upgrade(
+                            &mut waypoints,
+                            cur.0,
+                            cur.1,
+                            AgentStepKind::Scroll { dx, dy },
+                            if is_vi {
+                                "Cuộn".to_string()
+                            } else {
+                                "Scroll".to_string()
+                            },
+                        );
+                    }
+                    Action::Launch { target, .. } => push_or_upgrade(
+                        &mut waypoints,
+                        cur.0,
+                        cur.1,
+                        AgentStepKind::Launch,
+                        target.clone(),
+                    ),
+                    _ => {}
+                }
+            }
+            if waypoints.is_empty() {
+                waypoints.push(AgentWaypoint {
+                    x: origin.0,
+                    y: origin.1,
+                    kind: AgentStepKind::KeyOrMacro,
+                    label: if is_vi {
+                        "Chuỗi Macro".to_string()
+                    } else {
+                        "Macro sequence".to_string()
+                    },
+                });
+            }
+            let title = if is_vi {
+                format!("Chuỗi lệnh ({} bước)", waypoints.len())
+            } else {
+                format!("Macro ({} steps)", waypoints.len())
+            };
+            let last_wp = waypoints.last().cloned().unwrap_or(AgentWaypoint {
+                x: origin.0,
+                y: origin.1,
+                kind: AgentStepKind::KeyOrMacro,
+                label: title.clone(),
+            });
+            let plan = AgentPlanPreview {
+                origin,
+                waypoints,
+                action_title: title.clone(),
+                preview_ms: preview_ms.max(180),
+            };
+            let impact = AgentImpactEvent {
+                x: last_wp.x,
+                y: last_wp.y,
+                kind: last_wp.kind,
+                label: title,
+            };
+            (plan, impact, Action::Sequence { steps }, preview_ms)
+        }
+        Action::Launch {
+            target,
+            args,
+            working_dir,
+        } => {
+            let title = if is_vi {
+                format!("Mở {target}")
+            } else {
+                format!("Launch {target}")
+            };
+            let d = preview_ms.min(200);
+            let plan = AgentPlanPreview {
+                origin,
+                waypoints: vec![AgentWaypoint {
+                    x: origin.0,
+                    y: origin.1,
+                    kind: AgentStepKind::Launch,
+                    label: title.clone(),
+                }],
+                action_title: title.clone(),
+                preview_ms: d.max(120),
+            };
+            let impact = AgentImpactEvent {
+                x: origin.0,
+                y: origin.1,
+                kind: AgentStepKind::Launch,
+                label: title,
+            };
+            (
+                plan,
+                impact,
+                Action::Launch {
+                    target,
+                    args,
+                    working_dir,
+                },
+                d,
+            )
+        }
+        other => {
+            let title = match &other {
+                Action::Key { repeat, .. } if *repeat > 1 => {
+                    if is_vi {
+                        format!("Tổ hợp phím ×{repeat}")
+                    } else {
+                        format!("Keystroke ×{repeat}")
+                    }
+                }
+                Action::Key { .. } => {
+                    if is_vi {
+                        "Thực thi phím tắt".to_string()
+                    } else {
+                        "Send shortcut".to_string()
+                    }
+                }
+                Action::Type { .. } => {
+                    if is_vi {
+                        "Gõ văn bản".to_string()
+                    } else {
+                        "Type text".to_string()
+                    }
+                }
+                Action::MouseDown { .. } => {
+                    if is_vi {
+                        "Giữ chuột".to_string()
+                    } else {
+                        "Mouse down".to_string()
+                    }
+                }
+                Action::MouseUp { .. } => {
+                    if is_vi {
+                        "Thả chuột".to_string()
+                    } else {
+                        "Mouse up".to_string()
+                    }
+                }
+                Action::Repeat { times } => {
+                    if is_vi {
+                        format!("Lặp lại {times} lần")
+                    } else {
+                        format!("Repeat {times}x")
+                    }
+                }
+                _ => {
+                    if is_vi {
+                        "Thực thi lệnh Agent".to_string()
+                    } else {
+                        "Agent action".to_string()
+                    }
+                }
+            };
+            let d = preview_ms.min(160);
+            let plan = AgentPlanPreview {
+                origin,
+                waypoints: vec![AgentWaypoint {
+                    x: origin.0,
+                    y: origin.1,
+                    kind: AgentStepKind::KeyOrMacro,
+                    label: title.clone(),
+                }],
+                action_title: title.clone(),
+                preview_ms: d.max(120),
+            };
+            let impact = AgentImpactEvent {
+                x: origin.0,
+                y: origin.1,
+                kind: AgentStepKind::KeyOrMacro,
+                label: title,
+            };
+            (plan, impact, other, d)
         }
     }
 }
@@ -1776,4 +2636,44 @@ fn compute_pcm_rms_i16(samples: &[i16]) -> f32 {
         sum_sq += v * v;
     }
     (sum_sq / samples.len() as f64).sqrt().clamp(0.0, 1.0) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_plan_merges_colocated_move_and_click_into_clean_waypoints() {
+        let seq = Action::Sequence {
+            steps: vec![
+                Action::Move {
+                    x: 300,
+                    y: 400,
+                    relative: false,
+                },
+                Action::Click {
+                    button: MouseButton::Left,
+                    count: 1,
+                },
+                Action::Move {
+                    x: 200,
+                    y: -50,
+                    relative: true,
+                },
+                Action::Click {
+                    button: MouseButton::Left,
+                    count: 2,
+                },
+            ],
+        };
+        let (plan, impact, _, delay) = build_plan_for_action(seq, (100, 100), true, 350);
+        assert_eq!(plan.origin, (100, 100));
+        assert_eq!(plan.waypoints.len(), 2);
+        assert_eq!((plan.waypoints[0].x, plan.waypoints[0].y), (300, 400));
+        assert_eq!(plan.waypoints[0].kind, AgentStepKind::Click);
+        assert_eq!((plan.waypoints[1].x, plan.waypoints[1].y), (500, 350));
+        assert_eq!(plan.waypoints[1].kind, AgentStepKind::DoubleClick);
+        assert_eq!((impact.x, impact.y), (500, 350));
+        assert_eq!(delay, 350);
+    }
 }

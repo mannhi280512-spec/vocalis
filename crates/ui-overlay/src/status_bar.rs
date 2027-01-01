@@ -73,6 +73,10 @@ pub struct StatusBarState {
     pub speaking: bool,
     /// Mức âm lượng micro chuẩn hóa `0.0..=1.0`.
     pub mic_rms: f32,
+    /// Agent đang gợi ý đường đi hoặc thực thi thao tác (tăng cường hào quang Dynamic Island).
+    pub agent_active: bool,
+    /// Nhãn mô tả ngắn đường đi / hành động Agent đang chạy (vd: `"Kéo thả · 2 bước"`).
+    pub agent_action: String,
 }
 
 impl Default for StatusBarState {
@@ -92,6 +96,8 @@ impl Default for StatusBarState {
             follow_system_hc: true,
             speaking: false,
             mic_rms: 0.0,
+            agent_active: false,
+            agent_action: String::new(),
         }
     }
 }
@@ -318,6 +324,7 @@ struct IslandTarget {
     y_offset: f32,
     compact: bool,
     siri_glow: bool,
+    agent_boost: bool,
     can_idle_hide: bool,
 }
 
@@ -333,16 +340,22 @@ fn compute_island_target(
     let dpi = dpi_scale.max(1.0);
     let s = state.scale.clamp(0.85, 2.2) * dpi;
     let has_mic_error = !matches!(state.mic_status, MicStatus::Ok { .. });
-    let has_sub = !state.partial.is_empty() || !state.last_command.is_empty();
+    let has_sub = !state.partial.is_empty()
+        || !state.last_command.is_empty()
+        || (state.agent_active && !state.agent_action.is_empty());
     let is_listening_mode = matches!(
         state.mode,
         ModeSummary::Command | ModeSummary::Dictation | ModeSummary::Confirm
     );
     let is_grid_mode = state.mode == ModeSummary::Grid;
 
-    // Thu gọn khi Sleep/Paused và không có tiếng nói, không có lệnh mới, không lỗi mic.
-    let is_compact_idle =
-        !state.speaking && !has_sub && !has_mic_error && !is_listening_mode && !is_grid_mode;
+    // Thu gọn khi Sleep/Paused và không có tiếng nói, không có lệnh mới, không lỗi mic, không có hiệu ứng Agent.
+    let is_compact_idle = !state.speaking
+        && !state.agent_active
+        && !has_sub
+        && !has_mic_error
+        && !is_listening_mode
+        && !is_grid_mode;
 
     let compact_w = (144.0 * dpi).round();
     let compact_h = (30.0 * dpi).round();
@@ -362,6 +375,7 @@ fn compute_island_target(
                 y_offset: -14.0 * dpi,
                 compact: true,
                 siri_glow: false,
+                agent_boost: false,
                 can_idle_hide: true,
             };
         }
@@ -382,23 +396,33 @@ fn compute_island_target(
             y_offset: 0.0,
             compact: true,
             siri_glow: false,
+            agent_boost: false,
             can_idle_hide: !vis.solid_high_contrast,
         };
     }
 
-    // Trạng thái mở rộng cân đối hai bên (đang nghe / nói / partial text / lưới chuột / cảnh báo).
+    // Trạng thái mở rộng cân đối hai bên (đang nghe / nói / partial text / lưới chuột / Agent đang hoạt động).
     let sub_chars = state
         .partial
         .chars()
         .count()
-        .max(state.last_command.chars().count());
-    let base_w = if is_listening_mode || state.speaking {
+        .max(state.last_command.chars().count())
+        .max(if state.agent_active {
+            state.agent_action.chars().count() + 2
+        } else {
+            0
+        });
+    let base_w = if is_listening_mode || state.speaking || state.agent_active {
         336.0 * s
     } else {
         290.0 * s
     };
     let text_extra = (sub_chars as f32) * 8.4 * s;
-    let speech_pulse = if state.speaking { 24.0 * dpi } else { 0.0 };
+    let speech_pulse = if state.speaking || state.agent_active {
+        24.0 * dpi
+    } else {
+        0.0
+    };
     let min_exp_w = (260.0 * dpi).min(max_w);
     let width = (base_w + text_extra + speech_pulse)
         .clamp(min_exp_w, max_w)
@@ -415,7 +439,9 @@ fn compute_island_target(
         alpha: f32::from(vis.alpha),
         y_offset: 0.0,
         compact: false,
-        siri_glow: (is_listening_mode || state.speaking) && !vis.solid_high_contrast,
+        siri_glow: (is_listening_mode || state.speaking || state.agent_active)
+            && !vis.solid_high_contrast,
+        agent_boost: state.agent_active,
         can_idle_hide: false,
     }
 }
@@ -604,6 +630,7 @@ mod win_status_bar {
     const TIMER_FADE_LAST_CMD: usize = 101;
     const TIMER_IDLE_HIDE: usize = 102;
     const TIMER_ANIM: usize = 103;
+    const TIMER_AGENT_ACTIVE: usize = 104;
     const FADE_LAST_CMD_MS: u32 = 3_000;
     const IDLE_HIDE_DELAY_MS: u32 = 3_000;
     const ANIM_FAST_MS: u32 = 16; // ~60 fps khi đang mở rộng / fade
@@ -757,6 +784,31 @@ mod win_status_bar {
                     inner.state.speaking = speaking;
                     if speaking {
                         inner.idle_expired = false;
+                    }
+                }
+                sync_state_and_timers(hwnd, false, false);
+            }
+        }
+
+        /// Bật/tắt trạng thái nổi bật khi Agent đang gợi ý đường đi hoặc thực thi thao tác.
+        pub fn set_agent_activity(&mut self, active: bool, label: Option<String>, hold_ms: u32) {
+            let hwnd = self.hwnd.hwnd();
+            // SAFETY: Cập nhật trạng thái nổi bật của Agent trên UI thread sở hữu `hwnd`.
+            unsafe {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PillInner;
+                if !ptr.is_null() {
+                    let inner = &mut *ptr;
+                    inner.state.agent_active = active;
+                    if active {
+                        inner.idle_expired = false;
+                        if let Some(lbl) = label {
+                            inner.state.agent_action = lbl;
+                        }
+                        let dur = hold_ms.clamp(300, 4_000);
+                        let _ = SetTimer(Some(hwnd), TIMER_AGENT_ACTIVE, dur, None);
+                    } else {
+                        inner.state.agent_action.clear();
+                        let _ = KillTimer(Some(hwnd), TIMER_AGENT_ACTIVE);
                     }
                 }
                 sync_state_and_timers(hwnd, false, false);
@@ -950,6 +1002,7 @@ mod win_status_bar {
                     let _ = KillTimer(Some(hwnd), TIMER_FADE_LAST_CMD);
                     let _ = KillTimer(Some(hwnd), TIMER_IDLE_HIDE);
                     let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+                    let _ = KillTimer(Some(hwnd), TIMER_AGENT_ACTIVE);
                     let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut PillInner;
                     if !ptr.is_null() {
                         drop(Box::from_raw(ptr));
@@ -990,6 +1043,12 @@ mod win_status_bar {
                 let _ = unsafe { KillTimer(Some(hwnd), TIMER_IDLE_HIDE) };
                 inner.idle_timer_armed = false;
                 inner.idle_expired = true;
+                unsafe { sync_state_and_timers(hwnd, false, false) };
+            }
+            TIMER_AGENT_ACTIVE => {
+                let _ = unsafe { KillTimer(Some(hwnd), TIMER_AGENT_ACTIVE) };
+                inner.state.agent_active = false;
+                inner.state.agent_action.clear();
                 unsafe { sync_state_and_timers(hwnd, false, false) };
             }
             TIMER_ANIM => {
@@ -1113,7 +1172,9 @@ mod win_status_bar {
                         unsafe {
                             let _ = SelectClipRgn(mem_dc.hdc(), Some(HRGN(clip_rgn.raw().0)));
                         }
-                        let voice_boost = (inner.anim.smoothed_rms * 3.5).clamp(0.0, 1.0);
+                        let voice_boost = (inner.anim.smoothed_rms * 3.5)
+                            .max(if target.agent_boost { 0.85 } else { 0.0 })
+                            .clamp(0.0, 1.0);
                         let core_h =
                             ((2.5 + voice_boost * 2.5) * dpi_scale).round().max(2.0) as i32;
                         let halo_h =
@@ -1127,7 +1188,7 @@ mod win_status_bar {
                             let t = (i as f32 / slices as f32) + phase_shift;
                             let siri_rgb = siri_gradient_rgb(t);
                             let halo_rgb =
-                                blend_rgb(vis.bg_rgb, siri_rgb, 0.28 + voice_boost * 0.22);
+                                blend_rgb(vis.bg_rgb, siri_rgb, 0.28 + voice_boost * 0.26);
 
                             let halo_rc = RECT {
                                 left: x0,
@@ -1153,6 +1214,22 @@ mod win_status_bar {
                                     COLORREF(rgb_bgr(siri_rgb.0, siri_rgb.1, siri_rgb.2)),
                                 );
                                 FillRect(mem_dc.hdc(), &core_rc, HBRUSH(dc_brush.0));
+
+                                // Khi Agent đang gợi ý đường đi / thực thi -> viền sáng Siri cả cạnh trên Dynamic Island.
+                                if target.agent_boost {
+                                    let top_rgb = siri_gradient_rgb(0.5 - t + phase_shift);
+                                    let top_core = RECT {
+                                        left: x0,
+                                        top: 1,
+                                        right: x1,
+                                        bottom: (1 + (core_h / 2).max(2)).min(h - 1),
+                                    };
+                                    SetDCBrushColor(
+                                        mem_dc.hdc(),
+                                        COLORREF(rgb_bgr(top_rgb.0, top_rgb.1, top_rgb.2)),
+                                    );
+                                    FillRect(mem_dc.hdc(), &top_core, HBRUSH(dc_brush.0));
+                                }
                             }
                         }
 
@@ -1189,8 +1266,9 @@ mod win_status_bar {
                 let dot_cy = if is_compact {
                     h / 2
                 } else {
-                    let has_sub =
-                        !inner.state.partial.is_empty() || !inner.state.last_command.is_empty();
+                    let has_sub = !inner.state.partial.is_empty()
+                        || !inner.state.last_command.is_empty()
+                        || (inner.state.agent_active && !inner.state.agent_action.is_empty());
                     if has_sub {
                         (20.0 * s).round() as i32
                     } else {
@@ -1297,6 +1375,8 @@ mod win_status_bar {
 
                 let sub_text = if is_compact {
                     String::new()
+                } else if inner.state.agent_active && !inner.state.agent_action.is_empty() {
+                    format!("⚡ {}", inner.state.agent_action)
                 } else if !inner.state.partial.is_empty() {
                     format!("… {}", inner.state.partial)
                 } else if !inner.state.last_command.is_empty() {
@@ -1530,5 +1610,30 @@ mod tests {
         let quiet_bars = waveform_bar_heights(1.0, 0.0, false);
         let loud_bars = waveform_bar_heights(1.0, 0.5, true);
         assert!(loud_bars[3] > quiet_bars[3]);
+    }
+
+    #[test]
+    fn agent_activity_wakes_island_and_respects_high_contrast() {
+        let state = StatusBarState {
+            mode: ModeSummary::Sleeping,
+            agent_active: true,
+            agent_action: "Kéo thả (2 bước)".to_string(),
+            theme: OverlayTheme::LiquidGlassDark,
+            ..StatusBarState::default()
+        };
+        let vis = resolve_pill_visuals(&state, false, None);
+        let target = compute_island_target(&state, 1920, 1.0, vis, true);
+        assert!(!target.compact);
+        assert!(target.siri_glow);
+        assert!(target.agent_boost);
+        assert!(target.alpha > 200.0);
+
+        // Khi Windows bật High Contrast: vẫn mở rộng hiển thị trạng thái Agent nhưng tắt gradient Siri.
+        let vis_hc = resolve_pill_visuals(&state, true, Some((0x000000, 0xFFFFFF, 0x00FFFF)));
+        let target_hc = compute_island_target(&state, 1920, 1.0, vis_hc, true);
+        assert!(!target_hc.compact);
+        assert!(!target_hc.siri_glow);
+        assert!(target_hc.agent_boost);
+        assert_eq!(target_hc.alpha, 255.0);
     }
 }

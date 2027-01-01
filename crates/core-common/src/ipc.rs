@@ -61,6 +61,8 @@ pub enum IpcCommand {
     SetVadSensitivity {
         sensitivity: u8,
     },
+    /// Chạy bản xem thử trực quan đường đi & hiệu ứng Agent (không gửi chuột/phím thật).
+    PreviewAgentDemo,
 }
 
 fn default_learn_reps() -> u8 {
